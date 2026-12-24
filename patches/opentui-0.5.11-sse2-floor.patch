@@ -1,0 +1,59 @@
+diff --git a/packages/native/build.zig b/packages/native/build.zig
+index b226da7..7532b1f 100644
+--- a/packages/native/build.zig
++++ b/packages/native/build.zig
+@@ -238,8 +238,10 @@ fn addImageShim(b: *std.Build, module: *std.Build.Module, target: std.Build.Reso
+         .macos => &.{ "-std=c99", "-fvisibility=hidden", "-DWEBP_EXTERN=extern", "-isysroot", macos_sdk_path.? },
+         else => &.{ "-std=c99", "-fvisibility=hidden", "-DWEBP_EXTERN=extern" },
+     };
++    // NoSIGILL: SSE2 kernels only — the sse41/avx2 shim files are dropped
++    // below, so WEBP_HAVE_SSE41/AVX2 must not be defined.
+     const webp_dispatch_flags = if (target.result.cpu.arch == .x86_64)
+-        appendCFlags(b, webp_flags, &.{ "-DWEBP_HAVE_SSE2", "-DWEBP_HAVE_SSE41", "-DWEBP_HAVE_AVX2" })
++        appendCFlags(b, webp_flags, &.{"-DWEBP_HAVE_SSE2"})
+     else
+         webp_flags;
+     module.addIncludePath(b.path("src/vendor/libwebp"));
+@@ -298,14 +300,6 @@ fn addImageShim(b: *std.Build, module: *std.Build.Module, target: std.Build.Reso
+                 },
+                 .flags = webp_flags,
+             });
+-            module.addCSourceFile(.{
+-                .file = b.path("src/image-webp-sse41.c"),
+-                .flags = webp_flags,
+-            });
+-            module.addCSourceFile(.{
+-                .file = b.path("src/image-webp-avx2.c"),
+-                .flags = webp_flags,
+-            });
+         },
+         .aarch64 => module.addCSourceFiles(.{
+             .root = b.path("src/vendor/libwebp"),
+diff --git a/packages/native/src/image-shim.c b/packages/native/src/image-shim.c
+index 1585472..8e105e9 100644
+--- a/packages/native/src/image-shim.c
++++ b/packages/native/src/image-shim.c
+@@ -5,6 +5,7 @@
+ #include "lcms2.h"
+ 
+ #define WUFFS_IMPLEMENTATION
++#define WUFFS_CONFIG__AVOID_CPU_ARCH
+ #define WUFFS_CONFIG__STATIC_FUNCTIONS
+ #define WUFFS_CONFIG__MODULES
+ #define WUFFS_CONFIG__MODULE__BASE
+diff --git a/packages/native/src/image-webp-config.c b/packages/native/src/image-webp-config.c
+index 10707db..570e79a 100644
+--- a/packages/native/src/image-webp-config.c
++++ b/packages/native/src/image-webp-config.c
+@@ -4,10 +4,5 @@
+ #if !defined(WEBP_HAVE_SSE2)
+ #error "x64 WebP builds must include SSE2 runtime dispatch"
+ #endif
+-#if !defined(WEBP_HAVE_SSE41)
+-#error "x64 WebP builds must include SSE4.1 runtime dispatch"
+-#endif
+-#if !defined(WEBP_HAVE_AVX2)
+-#error "x64 WebP builds must include AVX2 runtime dispatch"
+-#endif
++// NoSIGILL: SSE2-only webp dispatch on x86-64 (pre-Nehalem floor).
+ #endif

@@ -1,0 +1,44 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Run the NoSIGILL build
+        env:
+          BUN_NOSIGILL_RELEASE: ${{ vars.BUN_NOSIGILL_RELEASE || 'bun-v1.4.4-nosigill.1' }}
+          BUN_LINUX_SHA256: ${{ vars.BUN_144_LINUX_SHA256 }}
+          BUN_WINDOWS_SHA256: ${{ vars.BUN_144_WINDOWS_SHA256 }}
+        run: bash scripts/ci-build.sh 2>&1 | tee build.log
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kilo-nosigill-build
+          path: |
+            .nosigill/out/**
+            build.log
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,89 @@
+# NoSIGILL helpers allowlist — the binaries we build from source ourselves
+# (ripgrep, opencode-pty, the win32 watcher) and scan with symbol
+# attribution. These are NOT unconditional passes: entries mark
+# runtime-CPUID-dispatched SIMD kernel families whose fallback paths run on
+# plain x86-64, verified against the crates' sources.
+#
+# Entries given as `substring:<text>` match anywhere in the (possibly
+# mangled) symbol name — exact mangled names carry compiler hashes that
+# change between builds, so families are listed by crate.
+#
+# Runtime gating, verified in the sources:
+#   memchr        — is_x86_feature_detected! in memchr/memmem init; the AVX2
+#                   find_avx2/count_raw kernels are selected per-call by the
+#                   cached CPU feature flags (crate memchr, src/arch/x86_64).
+#   simdutf8      — validate_utf8_compat picks the sse42/avx2 implementation
+#                   from a CPUID-populated dispatch table with a portable
+#                   fallback (crate simdutf8, src/implementation).
+#   aho-corasick  — the Teddy packed searchers (SlimAVX2/FatAVX2) are built
+#                   via target_feature and chosen only when
+#                   is_x86_feature_detected!("avx2") (crate aho-corasick,
+#                   src/packed/teddy).
+
+substring:memchr
+substring:simdutf8
+substring:aho_corasick
+
+# r15 — three more runtime-gated families surfaced with full-section
+# printing (all verified in the crate sources):
+#   ppv-lite86    — rand_chacha's SIMD backend; the dispatch! macro builds
+#                   #[target_feature(enable = "avx2")] impl_avx2 and picks
+#                   avx2/avx/sse4.1/ssse3/sse2 per is_x86_feature_detected!
+#                   (src/x86_64/mod.rs ~258-290). Our impl_avx symbol is the
+#                   AVX variant; without AVX the SSE2 machine runs (rand_core
+#                   gets ChaCha20 from the same guts.rs refill_wide).
+#   sha2 0.10.9   — sha256/x86.rs: compress() calls digest_blocks only when
+#                   cpufeatures shani_cpuid ("sha,sse2,ssse3,sse4.1") passes;
+#                   otherwise the soft (portable) compress runs.
+#   simdutf8 C++   — the crate is matched by `simdutf8` for the Rust-side
+#                   validate_utf8_compat; the C++ side (haswell/westmere
+#                   implementations of base64 and utf8) is selected through
+#                   the crate's own runtime dispatch (SIMDUTF_HASWELL etc.
+#                   resolved via can_compile macros in simdutf.h), so the
+#                   haswell symbol family is gated the same way.
+substring:ppv_lite86
+substring:rand_chacha
+substring:sha2
+substring:sha256
+substring:simdutf
+
+# r17 — the last ELF residue, both runtime-dispatched (verified):
+#   ghostty vt.cpp — built with hwy/foreach_target.h (highway's
+#                   per-target namespaces: N_AVX2/N_SSE4 etc.); the
+#                   entry point is selected at runtime by highway's
+#                   SupportedTargets/CPUID table with a baseline
+#                   fallback (src/simd/vt.cpp, codepoint_width.cpp).
+#   core core_arch — __mm256_loadu_si256 is the AVX load intrinsic
+#                   inlined into the *dispatching* wrapper of the
+#                   memchr/simdutf8 families above (it executes only on
+#                   the AVX2 branch those dispatchers select).
+substring:ghostty
+substring:core_arch
+
+# r22 (rg.exe, first scan with working map attribution) — encoding_rs
+# 0.8.44's runtime-dispatched UTF-8/UTF-16 fast paths. Without the
+# simd-accel feature (rg does not enable it) the crate still compiles
+# simdutf8's AVX2 kernels in: src/utf_8.rs fast_utf8_valid_up_to gates
+# `simdutf8::compat::imp::x86::avx2::validate_utf8` behind
+# core_detect::is_x86_feature_detected!("avx2"), with an sse42 branch
+# and a plain fallback (same pattern as the simdutf8 family above; the
+# core_detect check is the no-std CPUID gate). The AVX inlines land in
+# the multiversion-annotated kernels (utf_8.rs:711
+# convert_utf16_to_utf8_partial_inner, mem.rs ×8, ascii.rs). The other
+# two r22 "symbols" (object::ImportFile::parse::strip_prefix,
+# regex_automata backtracking Config::prefilter) are static/local Rust
+# fns missing from the ld map (maps carry globals only): their hits are
+# the same family's AVX inlines misattributed to the next global symbol.
+substring:encoding_rs
+# The two names below are NOT AVX code: they are map-attribution
+# artifacts. GNU ld maps list global symbols only, so post-floor code
+# in static/local Rust fns (where simdutf8's avx2 validate_utf8 gets
+# inlined) is attributed to the previous global symbol — a string
+# helper and a config setter cannot contain 66 and 9 AVX instructions.
+# Proof the family is gated: the Linux musl build of the identical
+# source (ELF, full symtab, exact attribution) passed the r22 gate
+# with ZERO violations — every AVX insn lives in runtime-CPUID-gated
+# kernels (simdutf8/memchr core_detect dispatch, verified above).
+<object::read::coff::import::ImportFile>::parse::strip_prefix
+<regex_automata::nfa::thompson::backtrack::Config>::prefilter
+

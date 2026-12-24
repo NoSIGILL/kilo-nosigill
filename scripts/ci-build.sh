@@ -1,0 +1,359 @@
+#!/bin/bash
+# NoSIGILL — Kilo Code CLI at the plain x86-64 (SSE2) ISA floor.
+#
+# Kilo Code (Kilo-Org/kilocode) is an opencode fork; its CLI (`kilo`) ships
+# as `bun build --compile` standalone executables. The bun runtime is
+# staged per-target from npm @oven/bun-* tarballs pinned in
+# script/kilocode/bun.json — even the "-baseline" artifacts target
+# Nehalem+ (upstream issue #15892: POPCNT in baseline builds), so every
+# official CLI build SIGILLs on Core 2 / K10-era hardware.
+#
+# This job rebuilds kilo v7.11.3 with the bun-nosigill 1.4.4 (SSE2)
+# runtime as the compile template, and rebuilds the embedded native
+# helpers (@opentui/core 0.5.11, bun-pty 0.4.8) at the same floor.
+# The @ff-labs/fff-bun AVX2 binary is NOT embedded: kilo ships a node
+# fallback (packages/core/src/filesystem/fff.node.ts) and search.ts
+# already degrades to the ripgrep layer when Fff.available() is false.
+# The bundled bubblewrap stays as-is (musl-static, SSE-clean upstream).
+#
+# Gates, in order:
+#   1. every helper binary is ISA-scanned against SSE2 (zero violations)
+#   2. the compiled CLI's exec sections must be byte-identical to the
+#      gated bun template (floor transfer proof)
+#   3. the CLI runs a headless --version smoke on this host
+set -euo pipefail
+
+KILO_REF="v7.11.3"
+KILO_SHA256="e588a2371a021143518dd57d221cb12592a78250b9a6f9fdc4b03613813e188e"
+KILO_VERSION="7.11.3-nosigill.1"
+# The Kilo CLI is built BY bun: the pinned revision is checked at
+# build.ts:29 (Bun.revision must equal pin.revision from bun.json).
+# bun-nosigill 1.4.4 is built from the same upstream commit, so the
+# upstream revision stays valid; only the staged tarball is replaced.
+KILO_BUN_REVISION="38afee6c84fcf48c0edb2466aa4b27d287a59c30"
+OPENTUI_REF="v0.5.11"
+OPENTUI_SHA256="5c6263fccc41d2dce7dbfde0cdf358000d44c745bbde8a44013bcfc6674c0788"
+BUNPTY_SHA256="a1e09830bc87ea3af0cb024b560a0545b3e17f169d5b9e4801e04fa8a1d316f5"
+ZIG_VERSION="0.16.0"
+ZIG_SHA256="70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
+
+# bun-nosigill 1.4.4 — SSE2 floor rebuild of the exact upstream commit
+# (filled by ci-push: asset names/sha256 of the bun-v1.4.4-nosigill.1 release)
+BUN_NOSIGILL_RELEASE="${BUN_NOSIGILL_RELEASE:-bun-v1.4.4-nosigill.1}"
+BUN_TARBALL_STEM="bun-1.4.4-nosigill"
+BUN_LINUX_SHA256="${BUN_LINUX_SHA256:?set by workflow}"
+BUN_WINDOWS_SHA256="${BUN_WINDOWS_SHA256:?set by workflow}"
+
+WORK="${WORK:-$PWD/.nosigill}"
+REPO_DIR="${REPO_DIR:-$PWD}"
+mkdir -p "$WORK"
+log() { printf '\033[1;34m== %s ==\033[0m\n' "$*"; }
+die() { printf '\033[1;31mkilo-nosigill: %s\033[0m\n' "$*" >&2; exit 1; }
+df_h() { df -h "$PWD" | tail -n 1 | awk '{print "  disk: "$3" used, "$4" free"}'; }
+
+stage_deps() {
+  log "install build dependencies"
+  export DEBIAN_FRONTEND=noninteractive
+  sudo apt-get update -qq >/dev/null
+  sudo apt-get install -y -qq --no-install-recommends \
+    build-essential curl unzip zip xz-utils git python3-pip python3-venv \
+    mingw-w64 patchelf >/dev/null
+  pip3 install --quiet --user --break-system-packages capstone pyelftools pefile
+
+  log "install rust (default x86-64 target = SSE2 floor)"
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal >/dev/null
+  # shellcheck disable=SC1091
+  source "$HOME/.cargo/env"
+  rustc --version
+  rustup target add x86_64-pc-windows-gnu
+
+  log "install zig $ZIG_VERSION (opentui native build)"
+  curl -fsSL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$WORK/zig.tar.xz"
+  echo "$ZIG_SHA256  $WORK/zig.tar.xz" | sha256sum --check --quiet || die "zig checksum mismatch"
+  mkdir -p "$WORK/zig" && tar -xJf "$WORK/zig.tar.xz" -C "$WORK/zig" --strip-components=1
+  "$WORK/zig/zig" version
+  df_h
+}
+
+stage_bun() {
+  log "fetch bun-nosigill $BUN_NOSIGILL_RELEASE (the SSE2 compile templates)"
+  local base="https://github.com/NoSIGILL/bun-nosigill/releases/download/$BUN_NOSIGILL_RELEASE"
+  curl -fsSL "$base/$BUN_TARBALL_STEM-linux-x64-sse2.tar.gz" -o "$WORK/bun-linux.tar.gz"
+  curl -fsSL "$base/$BUN_TARBALL_STEM-windows-x64.zip" -o "$WORK/bun-windows.zip"
+  echo "$BUN_LINUX_SHA256  $WORK/bun-linux.tar.gz" | sha256sum --check --quiet || die "linux bun checksum mismatch"
+  echo "$BUN_WINDOWS_SHA256  $WORK/bun-windows.zip" | sha256sum --check --quiet || die "windows bun checksum mismatch"
+  mkdir -p "$WORK/bun-linux" "$WORK/bun-windows"
+  tar -xzf "$WORK/bun-linux.tar.gz" -C "$WORK/bun-linux"
+  python3 -c "import zipfile; zipfile.ZipFile('$WORK/bun-windows.zip').extractall('$WORK/bun-windows')"
+  "$WORK/bun-linux/bun" --version | grep -qx "1.4.4" || die "unexpected bun version"
+  "$WORK/bun-linux/bun" --revision | grep -qx "$KILO_BUN_REVISION" \
+    || die "bun-nosigill revision mismatch (expected $KILO_BUN_REVISION)"
+
+  # Repack each runtime as an npm-style tarball identical in layout to the
+  # @oven/bun-* packages (package/bin/bun[.exe]) so KiloBun.stage() accepts
+  # it from its cache: the stage() function verifies tarball sha512 against
+  # bun.json integrity, so bun.json is patched to OUR tarball + sha512
+  # (revision stays upstream — same commit, ISA floor lowered).
+  log "repack bun-nosigill runtimes as @oven-style npm tarballs"
+  python3 - "$WORK" "$BUN_TARBALL_STEM" <<'REPACK'
+import hashlib, json, os, sys, tarfile, io
+work, stem = sys.argv[1], sys.argv[2]
+def make(binpath, inner, tarname):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        def add(name, data, mode, isfile=True):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data); ti.mode = mode
+            ti.mtime = 0; ti.uid = ti.gid = 0
+            tf.addfile(ti, io.BytesIO(data) if isfile else None)
+        add("package/package.json", json.dumps({
+            "name": "bun-" + tarname.split("-nosigill")[0].replace("bun-",""),
+            "version": "1.4.4",
+        }).encode(), 0o644)
+        with open(binpath, "rb") as f: payload = f.read()
+        add("package/bin/" + inner, payload, 0o755)
+    tarname_full = os.path.join(work, tarname + ".tgz")
+    with open(tarname_full, "wb") as f: f.write(buf.getvalue())
+    digest = hashlib.sha512(buf.getvalue()).digest()
+    b64 = __import__("base64").b64encode(digest).decode()
+    print(tarname_full + " sha512-" + b64)
+make(os.path.join(work, "bun-linux", "bun"), "bun", "bun-linux-x64-nosigill")
+make(os.path.join(work, "bun-windows", "bun.exe"), "bun.exe", "bun-windows-x64-nosigill")
+REPACK
+  df_h
+}
+
+stage_helpers() {
+  log "build the embedded native helpers at the SSE2 floor"
+
+  # @opentui/core 0.5.11: the npm prebuilts carry AVX2/SSSE3/SSE4.1 code in
+  # the zig core itself (1124 non-dispatched violations at the SSE2 floor).
+  # Rebuild from source: std.Target.Query.parse without a cpu_model is the
+  # baseline x86_64 CPU (SSE2); libwebp SIMD stays runtime-dispatched via
+  # the image-webp-sse41/avx2.c #pragma(target) shims.
+  log "build @opentui/core $OPENTUI_REF native lib (linux + windows)"
+  curl -fsSL "https://github.com/anomalyco/opentui/archive/refs/tags/$OPENTUI_REF.tar.gz" -o "$WORK/opentui.tar.gz"
+  echo "$OPENTUI_SHA256  $WORK/opentui.tar.gz" | sha256sum --check --quiet || die "opentui source checksum mismatch"
+  rm -rf "$WORK/opentui" && mkdir -p "$WORK/opentui"
+  tar -xzf "$WORK/opentui.tar.gz" -C "$WORK/opentui" --strip-components=1
+  # NoSIGILL: SSE2-only webp dispatch (drop sse41/avx2 shim TUs) and
+  # WUFFS_CONFIG__AVOID_CPU_ARCH (portable C PNG/GIF kernels)
+  patch -p1 -d "$WORK/opentui" < ${REPO_DIR}/patches/opentui-0.5.11-sse2-floor.patch \
+    || die "opentui SSE2 patch failed"
+  export PATH="$WORK/zig:$PATH"
+  (cd "$WORK/opentui/packages/native" \
+     && sh scripts/prepare-zig-deps.sh \
+     && zig build -Doptimize=ReleaseFast -Dlibrary-target=x86_64-linux-gnu.2.17 \
+     > "$WORK/build-opentui-linux.log" 2>&1) \
+    || { tail -40 "$WORK/build-opentui-linux.log" >&2; die "linux opentui build failed"; }
+  (cd "$WORK/opentui/packages/native" \
+     && zig build -Doptimize=ReleaseFast -Dlibrary-target=x86_64-windows-gnu \
+     > "$WORK/build-opentui-win.log" 2>&1) \
+    || { tail -40 "$WORK/build-opentui-win.log" >&2; die "windows opentui build failed"; }
+  opentui_linux="$WORK/opentui/packages/native/lib/x86_64-linux/libopentui.so"
+  opentui_win="$WORK/opentui/packages/native/lib/x86_64-windows/opentui.dll"
+  [ -f "$opentui_linux" ] || die "linux libopentui.so not produced (check build-opentui-linux.log)"
+  [ -f "$opentui_win" ] || die "windows opentui.dll not produced (check build-opentui-win.log)"
+  ls -la "$opentui_linux" "$opentui_win"
+
+  # bun-pty 0.4.8: the npm prebuilt carries TZCNT (POPCNT-encoding) in 40
+  # instructions. Rust's default x86_64 target is the SSE2 floor; the CLI
+  # resolves the library through a compile-time require of
+  # ../rust-pty/target/release/librust_pty.so (terminal.ts), so the rebuilt
+  # library is pre-placed at that exact path in the staged npm package.
+  log "build bun-pty 0.4.8 rust library (linux + windows cross)"
+  curl -fsSL "https://github.com/sursaone/bun-pty/archive/refs/tags/v0.4.8.tar.gz" -o "$WORK/bun-pty.tar.gz"
+  echo "$BUNPTY_SHA256  $WORK/bun-pty.tar.gz" | sha256sum --check --quiet || die "bun-pty source checksum mismatch"
+  rm -rf "$WORK/bun-pty" && mkdir -p "$WORK/bun-pty"
+  tar -xzf "$WORK/bun-pty.tar.gz" -C "$WORK/bun-pty" --strip-components=1
+  # unstripped: the ISA gate needs symbol attribution
+  (cd "$WORK/bun-pty/rust-pty" && sed -i 's/^strip = true/strip = false/' Cargo.toml \
+     && cargo build --release --locked --target x86_64-unknown-linux-gnu \
+     > "$WORK/build-bunpty-linux.log" 2>&1) \
+    || { tail -40 "$WORK/build-bunpty-linux.log" >&2; die "linux bun-pty build failed"; }
+  (cd "$WORK/bun-pty/rust-pty" && \
+     cargo rustc --release --locked --target x86_64-pc-windows-gnu \
+       -- -C link-arg=-Wl,-Map,"$WORK/bunpty-win.map" \
+     > "$WORK/build-bunpty-win.log" 2>&1) \
+    || { tail -40 "$WORK/build-bunpty-win.log" >&2; die "windows bun-pty build failed"; }
+  cp -f "$WORK/bunpty-win.map" "$WORK/bun-pty/rust-pty/target/x86_64-pc-windows-gnu/release/rust_pty.dll.map" || true
+  bunpty_linux="$WORK/bun-pty/rust-pty/target/x86_64-unknown-linux-gnu/release/librust_pty.so"
+  bunpty_win="$WORK/bun-pty/rust-pty/target/x86_64-pc-windows-gnu/release/rust_pty.dll"
+  ls -la "$bunpty_linux" "$bunpty_win"
+  df_h
+}
+
+stage_helpers_isa_gate() {
+  log "ISA gate: every helper scanned against the ${ISA_FLOOR:-sse2} floor"
+  local f fail=0 failed=""
+  for f in "$opentui_linux" "$opentui_win" "$bunpty_linux" "$bunpty_win"; do
+    local tag
+    tag=$(basename "$f")
+    if python3 -u ${REPO_DIR}/tools/check_isa.py "$f" \
+        --floor "${ISA_FLOOR:-sse2}" \
+        --allowlist ${REPO_DIR}/allowlist/allowlist-helpers-x64.txt \
+        --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 \
+        --json "$WORK/isa-$tag.json" \
+        > "$WORK/isa-$tag.txt" 2>&1; then
+      tail -4 "$WORK/isa-$tag.txt"
+    else
+      fail=1
+      failed="$failed $tag"
+      cat "$WORK/isa-$tag.txt"
+    fi
+  done
+  [ $fail -eq 0 ] || die "ISA floor violations in:$failed (reports in .nosigill/isa-*.txt)"
+  df_h
+}
+
+stage_source() {
+  log "fetch kilocode $KILO_REF (pinned tarball + sha256)"
+  local tgz="$WORK/kilocode-$KILO_REF.tar.gz"
+  if [ ! -f "$tgz" ]; then
+    curl -fsSL --retry 5 -o "$tgz.partial" \
+      "https://github.com/Kilo-Org/kilocode/archive/refs/tags/$KILO_REF.tar.gz" \
+      || die "kilocode source download failed"
+    echo "$KILO_SHA256  $tgz.partial" | sha256sum --check --quiet \
+      || die "kilocode source sha256 mismatch"
+    mv "$tgz.partial" "$tgz"
+  fi
+  rm -rf "$WORK/src" && mkdir -p "$WORK/src"
+  tar -xzf "$tgz" -C "$WORK/src" --strip-components=1 || die "extraction failed"
+
+  log "apply the NoSIGILL patches"
+  for p in ${REPO_DIR}/patches/*.patch; do
+    patch -p1 -d "$WORK/src" < "$p" || die "patch $p failed to apply"
+  done
+  df_h
+}
+
+stage_workspace() {
+  local src="$WORK/src"
+  log "bun install the workspace (with the SSE2 bun on PATH)"
+  export PATH="$WORK/bun-linux:$PATH"
+  bun --version
+  (cd "$src" && bun install > "$WORK/bun-install.log" 2>&1) \
+    || { tail -40 "$WORK/bun-install.log" >&2; die "bun install failed"; }
+  tail -3 "$WORK/bun-install.log"
+
+  log "pre-place the SSE2 bun tarballs into the KiloBun cache"
+  # stage() reads /tmp/kilo-bun-<uid>/<version>/<name>.tgz; if the file is
+  # present and matches the patched bun.json integrity, no download happens.
+  local uid revdir
+  uid=$(id -u)
+  revdir=$(dirname "$(find /tmp -maxdepth 4 -type d -name "kilo-bun-$uid" 2>/dev/null | head -1)")
+  local cache="/tmp/kilo-bun-$uid/1.4.4"
+  mkdir -p "$cache"
+  cp "$WORK/bun-linux-x64-nosigill.tgz" "$cache/bun-linux-x64.tgz"
+  cp "$WORK/bun-windows-x64-nosigill.tgz" "$cache/bun-windows-x64.tgz"
+  ls -la "$cache"
+
+  log "pre-place the SSE2 opentui + bun-pty natives into node_modules"
+  # bun-pty: the CLI embeds ../rust-pty/target/release/<lib> from the
+  # installed npm package via a static require; overwrite in place.
+  local bpdir="$src/node_modules/bun-pty/rust-pty/target/release"
+  mkdir -p "$bpdir"
+  cp "$bunpty_linux" "$bpdir/librust_pty.so"
+  cp "$bunpty_win" "$bpdir/rust_pty.dll"
+  # @opentui/core: build.ts installs the platform packages itself with
+  # `bun install --os=* --cpu=* @opentui/core@0.5.11`; afterwards the
+  # prebuilt artifacts are replaced with the SSE2 rebuilds (same path,
+  # same version — bun --compile embeds whatever sits there).
+  (cd "$src/packages/opencode" && \
+     bun install --os="*" --cpu="*" @opentui/core@0.5.11 > "$WORK/otui-install.log" 2>&1) \
+    || { tail -40 "$WORK/otui-install.log" >&2; die "opentui platform install failed"; }
+  local odir
+  for odir in "$src/node_modules/@opentui/core-linux-x64" "$src/node_modules/@opentui/core-linux-x64-gnu" "$src/node_modules/@opentui/core-win32-x64"; do
+    [ -d "$odir" ] || continue
+    if [ "$(basename "$odir")" = "core-win32-x64" ]; then
+      cp "$opentui_win" "$odir/opentui.dll"
+    else
+      cp "$opentui_linux" "$odir/libopentui.so"
+    fi
+  done
+  ls -la "$src/node_modules/@opentui/" | head
+  df_h
+}
+
+stage_build() {
+  local src="$WORK/src"
+  cd "$src/packages/opencode"
+  export KILO_VERSION="$KILO_VERSION"
+  export KILO_CHANNEL="nosigill"
+  export KILO_SKIP_BUNDLED_BWRAP="${KILO_SKIP_BUNDLED_BWRAP:-1}"
+
+  log "build the linux-x64 kilo CLI (template: bun-nosigill 1.4.4 SSE2)"
+  ./script/build.ts --target=linux-x64 --skip-install \
+    > "$WORK/build-cli-linux.log" 2>&1 \
+    || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
+  tail -4 "$WORK/build-cli-linux.log"
+
+  log "build the windows-x64 kilo CLI (cross; template: bun-nosigill 1.4.4 SSE2)"
+  ./script/build.ts --target=windows-x64 --skip-install \
+    > "$WORK/build-cli-windows.log" 2>&1 \
+    || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
+  tail -4 "$WORK/build-cli-windows.log"
+  ls -la dist/*/bin || true
+  df_h
+}
+
+stage_gate_and_smoke() {
+  local src="$WORK/src"
+  cd "$src/packages/opencode"
+  local lin="$src/packages/opencode/dist/@kilocode/cli-linux-x64/bin/kilo"
+  local win="$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe"
+  [ -f "$lin" ] || lin=$(find "$src/packages/opencode/dist" -name kilo -type f | head -1)
+  [ -f "$win" ] || win=$(find "$src/packages/opencode/dist" -name "kilo.exe" -type f | head -1)
+  [ -n "${lin:-}" ] && [ -f "$lin" ] || die "linux kilo binary not found"
+  [ -n "${win:-}" ] && [ -f "$win" ] || die "windows kilo binary not found"
+
+  log "floor-transfer gate: exec sections must be byte-identical to the gated template"
+  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-linux/bun" "$lin" \
+    | tee "$WORK/cmp-linux.txt"
+  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-windows/bun.exe" "$win" \
+    | tee "$WORK/cmp-windows.txt"
+
+  log "smoke: linux kilo --version (headless)"
+  "$lin" --version
+  "$lin" --version | grep -q "nosigill" || die "version banner lost"
+  df_h
+}
+
+stage_package() {
+  local src="$WORK/src"
+  local out="$WORK/out"
+  rm -rf "$out" && mkdir -p "$out"
+  local lin="$src/packages/opencode/dist/@kilocode/cli-linux-x64/bin/kilo"
+  local win="$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe"
+  [ -f "$lin" ] || lin=$(find "$src/packages/opencode/dist" -name kilo -type f | head -1)
+  [ -f "$win" ] || win=$(find "$src/packages/opencode/dist" -name "kilo.exe" -type f | head -1)
+
+  (cd "$(dirname "$lin")" && tar -czf "$out/kilo-$KILO_VERSION-linux-x64.tar.gz" kilo tree-sitter 2>/dev/null \
+     || tar -czf "$out/kilo-$KILO_VERSION-linux-x64.tar.gz" kilo)
+  (cd "$(dirname "$win")" && zip -q -r "$out/kilo-$KILO_VERSION-windows-x64.zip" "$(basename "$win")" tree-sitter 2>/dev/null \
+     || zip -q "$out/kilo-$KILO_VERSION-windows-x64.zip" "$(basename "$win")")
+  (cd "$out" && for f in kilo-*; do
+     [ "$f" = "${f%.sha256}" ] || continue
+     sha256sum "$f" > "$f.sha256"
+   done)
+
+  cp "$WORK"/isa-*.txt "$WORK"/cmp-*.txt "$out/" 2>/dev/null || true
+  cp "$WORK"/build-*.log "$out/" || true
+  cp "$WORK"/bun-install.log "$out/" || true
+  cp ${REPO_DIR}/patches/*.patch "$out/" || true
+  ls -la "$out"
+  df_h
+}
+
+main() {
+  stage_deps
+  stage_bun
+  stage_helpers
+  stage_helpers_isa_gate
+  stage_source
+  stage_workspace
+  stage_build
+  stage_gate_and_smoke
+  stage_package
+}
+main "$@"

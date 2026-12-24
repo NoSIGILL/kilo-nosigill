@@ -1,0 +1,36 @@
+Stage the SSE2 bun-nosigill runtimes instead of the @oven npm tarballs.
+
+The tarball URL and integrity are replaced with our own repacked
+npm-layout tarballs (same package/bin/<bun> layout, sha512 recomputed by
+ci-build.sh). The version and revision stay upstream: bun-nosigill 1.4.4
+is built from the exact upstream commit 38afee6c, only the ISA floor is
+lowered, so the build.ts revision check keeps passing. ci-build.sh
+rewrites the sha512 placeholders after stage_bun() computes them.
+
+diff --git a/script/kilocode/bun.json b/script/kilocode/bun.json
+--- a/script/kilocode/bun.json
++++ b/script/kilocode/bun.json
+@@ -13,8 +13,8 @@
+     "linux-x64": {
+       "name": "bun-linux-x64",
+       "os": "linux",
+       "arch": "x64",
+-      "tarball": "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.4.4.tgz",
+-      "integrity": "sha512-CHbbkmHVM28T1GFq+6GL4Ao4ujwwYwj1CxFFwEFzLanPfNsId9AhbIP0Q4reWuWBkGimUkoQygrK7Rgjtj3vog=="
++      "tarball": "file:///tmp/kilo-bun-nosigill/bun-linux-x64-nosigill.tgz",
++      "integrity": "sha512-NOSIGILL-LINUX-PLACEHOLDER"
+     },
+     "linux-x64-baseline": {
+       "name": "bun-linux-x64-baseline",
+@@ -82,8 +82,8 @@
+     "windows-x64": {
+       "name": "bun-windows-x64",
+       "os": "win32",
+       "arch": "x64",
+-      "tarball": "https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.4.4.tgz",
+-      "integrity": "sha512-a3LNctBVO8PjePsFZfwDleF2JXYf2BfQ1u/PLRnBDLnC2Riml+4+LgJpKj4xRGhB92KweGyQI5PXaTkP9qypMQ=="
++      "tarball": "file:///tmp/kilo-bun-nosigill/bun-windows-x64-nosigill.tgz",
++      "integrity": "sha512-NOSIGILL-WINDOWS-PLACEHOLDER"
+     },
+     "windows-x64-baseline": {
+       "name": "bun-windows-x64-baseline",

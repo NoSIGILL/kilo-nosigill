@@ -1,0 +1,23 @@
+Do not embed the @ff-labs/fff-bun AVX2 binary: use the node fallback.
+
+The fff prebuilt native library carries 9809 instructions above the SSE2
+floor (8877 AVX in real, non-dispatched kernels). kilo already ships a
+complete node-runtime fallback (packages/core/src/filesystem/fff.node.ts)
+and search.ts degrades to the ripgrep layer whenever Fff.available()
+returns false — which the node implementation always does. Pointing the
+#fff import at the node implementation keeps the import resolvable (the
+types and the Fff namespace shape are identical) while carrying no
+native machine code into the compiled binary.
+
+diff --git a/packages/core/package.json b/packages/core/package.json
+--- a/packages/core/package.json
++++ b/packages/core/package.json
+@@ -36,7 +36,7 @@
+     },
+     "#fff": {
+       "bun": "./src/filesystem/fff.bun.ts",
+       "node": "./src/filesystem/fff.node.ts",
+-      "default": "./src/filesystem/fff.bun.ts"
++      "default": "./src/filesystem/fff.node.ts"
+     }
+   },
