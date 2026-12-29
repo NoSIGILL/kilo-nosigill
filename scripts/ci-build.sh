@@ -98,7 +98,7 @@ stage_bun() {
   # bun.json integrity, so bun.json is patched to OUR tarball + sha512
   # (revision stays upstream — same commit, ISA floor lowered).
   log "repack bun-nosigill runtimes as @oven-style npm tarballs"
-  python3 - "$WORK" "$BUN_TARBALL_STEM" <<'REPACK'
+  python3 - "$WORK" "$BUN_TARBALL_STEM" 2>&1 | tee "$WORK/repack-digests.txt" <<'REPACK'
 import hashlib, json, os, sys, tarfile, io
 work, stem = sys.argv[1], sys.argv[2]
 def make(binpath, inner, tarname):
@@ -256,6 +256,22 @@ stage_workspace() {
   chmod 700 "/tmp/kilo-bun-$uid" "$cache"
   cp "$WORK/bun-linux-x64-nosigill.tgz" "$cache/bun-linux-x64.tgz"
   cp "$WORK/bun-windows-x64-nosigill.tgz" "$cache/bun-windows-x64.tgz"
+  # the 0001-patched bun.json points the download fallback at
+  # file:///tmp/kilo-bun-nosigill/<name>-nosigill.tgz — populate it too
+  mkdir -p /tmp/kilo-bun-nosigill
+  cp "$WORK/bun-linux-x64-nosigill.tgz" /tmp/kilo-bun-nosigill/bun-linux-x64-nosigill.tgz
+  cp "$WORK/bun-windows-x64-nosigill.tgz" /tmp/kilo-bun-nosigill/bun-windows-x64-nosigill.tgz
+  # rewrite the integrity placeholders with the real digests (the patch
+  # ships sha512-NOSIGILL-*-PLACEHOLDER; ci-build computes the digests at
+  # repack time — without this stage() rejects the cache and downloads)
+  lin_int=$(grep -oE "bun-linux-x64-nosigill.tgz sha512-\S+" "$WORK/repack-digests.txt" | awk '{print $2}')
+  win_int=$(grep -oE "bun-windows-x64-nosigill.tgz sha512-\S+" "$WORK/repack-digests.txt" | awk '{print $2}')
+  [ -n "$lin_int" ] && [ -n "$win_int" ] || die "repack digests missing from $WORK/repack-digests.txt"
+  sed -i "s|sha512-NOSIGILL-LINUX-PLACEHOLDER|$lin_int|" "$src/script/kilocode/bun.json"
+  sed -i "s|sha512-NOSIGILL-WINDOWS-PLACEHOLDER|$win_int|" "$src/script/kilocode/bun.json"
+  grep -q "sha512-NOSIGILL.*PLACEHOLDER" "$src/script/kilocode/bun.json" \
+    && die "bun.json still carries integrity placeholders"
+  grep -oE '"integrity": "sha512-[^"]{0,40}' "$src/script/kilocode/bun.json"
   ls -la "$cache"
 
   log "pre-place the SSE2 opentui + bun-pty natives into node_modules"
