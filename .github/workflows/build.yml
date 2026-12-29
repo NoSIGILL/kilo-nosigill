@@ -37,7 +37,7 @@ jobs:
           # pipefail: tee must not swallow ci-build.sh exit code (a die()
           # inside the script previously reported as job success)
           set -o pipefail
-          bash scripts/ci-build.sh 2>&1 | tee build.log
+          bash -x scripts/ci-build.sh 2>&1 | tee build.log
 
       - name: Upload build artifacts
         if: always()
