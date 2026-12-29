@@ -98,7 +98,9 @@ stage_bun() {
   # bun.json integrity, so bun.json is patched to OUR tarball + sha512
   # (revision stays upstream — same commit, ISA floor lowered).
   log "repack bun-nosigill runtimes as @oven-style npm tarballs"
-  python3 - "$WORK" "$BUN_TARBALL_STEM" 2>&1 | tee "$WORK/repack-digests.txt" <<'REPACK'
+  # the script goes to a FILE: a heredoc on a piped command binds to the
+  # LAST pipeline stage (tee ate the script; python read empty stdin)
+  cat > "$WORK/repack.py" <<'REPACK'
 import hashlib, json, os, sys, tarfile, io
 work, stem = sys.argv[1], sys.argv[2]
 def make(binpath, inner, tarname):
@@ -123,6 +125,7 @@ def make(binpath, inner, tarname):
 make(os.path.join(work, "bun-linux", "bun"), "bun", "bun-linux-x64-nosigill")
 make(os.path.join(work, "bun-windows", "bun.exe"), "bun.exe", "bun-windows-x64-nosigill")
 REPACK
+  python3 "$WORK/repack.py" "$WORK" "$BUN_TARBALL_STEM" 2>&1 | tee "$WORK/repack-digests.txt"
   df_h
 }
 
