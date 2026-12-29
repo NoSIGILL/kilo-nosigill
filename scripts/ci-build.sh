@@ -323,41 +323,13 @@ stage_build() {
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
 
-  # bun 1.4.4's cross --compile downloads the OFFICIAL windows template and
-  # ignores Bun.build's executablePath for non-host targets (the JS-API
-  # wiring lands in 1.5 — that is how opencode-nosigill does it). The result
-  # carries the Nehalem floor. The standalone payload is appended after the
-  # base image and read relative to EOF, so transplant it onto OUR SSE2
-  # windows template: keep every appended byte, swap the base.
-  local donor_exe="$WORK/npm-donor/bun.exe"
-  if [ ! -f "$donor_exe" ]; then
-    log "fetch the @oven/bun-windows-x64 npm tarball (the cross-compile base bun 1.4.4 actually uses)"
-    curl -fsSL --retry 3 -o "$WORK/npm-donor.tgz" \
-      "https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.4.4.tgz"
-    python3 -c "import tarfile; tf=tarfile.open('$WORK/npm-donor.tgz'); m=[m for m in tf.getmembers() if m.name.endswith('bin/bun.exe')][0]; open('$WORK/npm-donor/bun.exe','wb').write(tf.extractfile(m).read())" \
-      || { mkdir -p "$WORK/npm-donor"; python3 -c "import tarfile; tf=tarfile.open('$WORK/npm-donor.tgz'); m=[m for m in tf.getmembers() if m.name.endswith('bin/bun.exe')][0]; open('$WORK/npm-donor/bun.exe','wb').write(tf.extractfile(m).read())"; }
-    [ -f "$donor_exe" ] || die "npm donor bun.exe extraction failed"
-    log "npm donor size: $(stat -c%s "$donor_exe")"
-  fi
-  python3 - "$WORK/bun-windows/bun.exe" "$donor_exe" \
-    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
-import sys
-ours_p, donor_p, exe_p = sys.argv[1:4]
-ours = open(ours_p, "rb").read()
-donor = open(donor_p, "rb").read()
-exe = open(exe_p, "rb").read()
-assert exe[:2] == b"MZ" and donor[:2] == b"MZ" and ours[:2] == b"MZ"
-assert exe[:len(donor)] == donor, "compiled exe is not the npm-template build — aborting the transplant"
-# keep the payload at its exact absolute offset: our base is zero-padded to
-# the donor's length (the overlay is position-independent for both absolute
-# and EOF-relative offset interpretations)
-pad = len(donor) - len(ours)
-assert pad >= 0, "our template is larger than the donor base"
-new = ours + b"\x00" * pad + exe[len(donor):]
-assert new[:len(ours)] == ours and new[len(donor):len(donor) + 16] == exe[len(donor):len(donor) + 16]
-open(exe_p, "wb").write(new)
-print(f"transplanted: donor base {len(donor)} -> ours {len(ours)} + {pad} zero pad; payload {len(exe) - len(donor)} bytes preserved")
-PYTRANS
+  # bun 1.4.4's cross --compile picks its base template in this order
+  # (StandaloneModuleGraph::target_executable): Bun.build's executablePath
+  # (unreliable for non-host targets on 1.4.4) → a file named Display(
+  # CompileTarget) — "bun-windows-x64-v1.4.4" — IN THE BUILD CWD → the
+  # official npm @oven template. Plant OUR SSE2 windows bun under that name:
+  # the compile then uses it as the base image, no official download.
+  cp "$WORK/bun-windows/bun.exe" "$src/packages/opencode/bun-windows-x64-v1.4.4"
   # kilo's build.ts wipes dist/ per invocation — park this target's output
   # outside dist before the next build deletes it
   mkdir -p "$WORK/out/keep/windows-dist"
