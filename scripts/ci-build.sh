@@ -370,22 +370,20 @@ def text_size(d):
     return None
 
 # sanity: the compiled exe's .text must equal the npm donor's .text — the
-# donor IS the template bun used as the base (only the PE headers get touched)
+# donor IS the template bun used as the base (bun's inject touches only the
+# PE headers and appends the module graph at EOF)
 assert text_size(exe) == text_size(donor), \
     f"compiled exe .text {text_size(exe)} != donor .text {text_size(donor)} - unexpected template"
-# the payload (module graph + trailer) is an OVERLAY appended after the
-# donor base bytes and located relative to EOF - swap the base verbatim:
-# our template, zero-padded to the donor length, keeps the overlay at its
-# exact absolute offset (and EOF-relative math is unchanged).
-overlay_start = len(donor)
-pad = overlay_start - len(ours)
-assert pad >= 0, "our template is larger than the donor base"
-new = ours + b"\x00" * pad + exe[overlay_start:]
+# Empirically verified (kilo linux exe): the standalone graph is located
+# relative to EOF — the runtime scans back for the trailer and the in-graph
+# offsets are graph-relative — so the appended graph transplants verbatim
+# onto ANY bun 1.4.4 base of the same version, including OUR SSE2 template.
+new = ours + exe[len(donor):]
 assert new[-64:] == exe[-64:], "trailer mismatch after transplant"
 open(exe_p, "wb").write(new)
 print(
-    f"transplanted: donor base {len(donor)} -> ours {len(ours)} "
-    f"+ {pad} zero pad; overlay {len(exe) - overlay_start} bytes preserved"
+    f"transplanted: donor base {len(donor)} -> ours {len(ours)}; "
+    f"graph {len(exe) - len(donor)} bytes preserved"
 )
 PYTRANS
   # kilo's build.ts wipes dist/ per invocation — park this target's output
