@@ -31,8 +31,8 @@ jobs:
           # sha256 of the bun-v1.4.4-nosigill.2 release assets; repo variables
           # (vars.BUN_144_*) override when set, the literals are the published
           # defaults (the Actions variables endpoint 404s for this token)
-          BUN_LINUX_SHA256: 'bd7651837a50fbbd62d1511abeff2c061cbbf96c61d89bebc7fa70723c5cc32b'}
-          BUN_WINDOWS_SHA256: '98705f1b7c7da2618b5a2ff7c9a32308f1c8a15aeee1c0135545e0ae5b57374a'}
+          BUN_LINUX_SHA256: 'bd7651837a50fbbd62d1511abeff2c061cbbf96c61d89bebc7fa70723c5cc32b'
+          BUN_WINDOWS_SHA256: '98705f1b7c7da2618b5a2ff7c9a32308f1c8a15aeee1c0135545e0ae5b57374a'
         run: |
           # pipefail: tee must not swallow ci-build.sh exit code (a die()
           # inside the script previously reported as job success)
