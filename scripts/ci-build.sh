@@ -225,6 +225,10 @@ stage_source() {
 
   log "apply the NoSIGILL patches"
   for p in ${REPO_DIR}/patches/*.patch; do
+    # opentui-*.patch targets the OPENTUI source tree ($WORK/opentui, see the
+    # opentui stage) — not the kilocode tree; a kilocode-tree attempt wedges
+    # patch on "File to patch:" and dies
+    case "$p" in *opentui*) continue ;; esac
     patch -p1 -d "$WORK/src" < "$p" || die "patch $p failed to apply"
   done
   df_h
