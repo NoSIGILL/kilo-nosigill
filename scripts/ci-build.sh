@@ -334,7 +334,16 @@ stage_build() {
     log "fetch the official bun-v1.4.4 windows runtime (transplant donor size only)"
     curl -fsSL --retry 3 -o "$WORK/official-win.zip" \
       "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip"
-    python3 -c "import zipfile; zipfile.ZipFile('$WORK/official-win.zip').extractall('$WORK/official-bun-windows-x64')"
+    python3 - "$WORK/official-win.zip" "$WORK/official-bun-windows-x64" <<'PYZIP'
+import glob, sys, zipfile
+zpath, dest = sys.argv[1], sys.argv[2]
+zipfile.ZipFile(zpath).extractall(dest)
+hits = glob.glob(dest + "/**/bun.exe", recursive=True)
+assert hits, "bun.exe not found inside the official zip"
+print("official donor:", hits[0])
+PYZIP
+    official_exe="$(find "$WORK/official-bun-windows-x64" -name bun.exe | head -1)"
+    [ -f "$official_exe" ] || die "official bun.exe extraction failed"
   fi
   python3 - "$WORK/bun-windows/bun.exe" "$official_exe" \
     "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
