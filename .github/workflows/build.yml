@@ -96,12 +96,12 @@ jobs:
           NATIVES_DIR: ${{ github.workspace }}\natives
         run: |
           mkdir -p "$NATIVES_DIR"
-          python3 -m zipfile -e "$(find artifact -name 'kilo-nosigill-build.zip' | head -1)" unpack 2>/dev/null || true
-          OPENTUI=$(find unpack -name opentui.dll | head -1)
-          PTY=$(find unpack -name rust_pty.dll | head -1)
-          [ -n "$OPENTUI" ] && [ -n "$PTY" ] || { echo "natives missing from the artifact"; ls -R unpack | head -30; exit 1; }
-          cp "$OPENTUI" "$NATIVES_DIR/opentui.dll"
-          cp "$PTY" "$NATIVES_DIR/rust_pty.dll"
+          # download-artifact@v4 extracts the artifact CONTENT under artifact/;
+          # the linux job parks the natives at .nosigill/out/natives/
+          NAT_SRC=$(find artifact -type d -name natives | head -1)
+          [ -n "$NAT_SRC" ] || { echo "natives dir missing from the artifact"; find artifact -maxdepth 4 | head -30; exit 1; }
+          cp "$NAT_SRC/opentui.dll" "$NATIVES_DIR/opentui.dll"
+          cp "$NAT_SRC/rust_pty.dll" "$NATIVES_DIR/rust_pty.dll"
           bash scripts/ci-build-windows-native.sh 2>&1 | tee build-win-native.log
       - name: Upload the windows build
         if: always()
