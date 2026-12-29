@@ -159,4 +159,7 @@ stage_build() {
   ls -la "$pkg"
 }
 
+stage_source
+stage_bun
+stage_natives
 stage_build
