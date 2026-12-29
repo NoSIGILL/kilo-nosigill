@@ -49,3 +49,27 @@ jobs:
             build.log
           if-no-files-found: warn
           retention-days: 14
+
+  verify-windows:
+    name: verify-windows (native smoke on windows runner)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kilo-nosigill-build
+          path: artifact
+      - name: Smoke (kilo.exe --version + --pure models)
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem "$PWD\artifact\.nosigill\out\kilo-*-windows-x64.zip" | Select-Object -First 1
+          if (-not $zip) { throw "windows zip missing" }
+          Expand-Archive -Path $zip.FullName -DestinationPath extracted -Force
+          $exe = Get-ChildItem "$PWD\extracted" -Recurse -Filter "kilo.exe" | Select-Object -First 1
+          if (-not $exe) { throw "kilo.exe missing" }
+          & $exe.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw "kilo.exe --version failed ($LASTEXITCODE)" }
+          $models = & $exe.FullName --pure models anthropic | Select-Object -First 3
+          $models | ForEach-Object { Write-Host $_ }
+          if (-not ($models -match 'anthropic/')) { throw "models snapshot smoke failed" }
