@@ -419,7 +419,7 @@ stage_gate_and_smoke() {
   log "floor-transfer gate: exec sections must be byte-identical to the gated template"
   python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-linux/bun" "$lin" \
     | tee "$WORK/cmp-linux.txt"
-  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-windows/bun.exe" "$win" \
+  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-windows/bun-stripped.exe" "$win" \
     | tee "$WORK/cmp-windows.txt"
 
   log "smoke: linux kilo --version (headless)"
