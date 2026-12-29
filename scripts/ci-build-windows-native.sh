@@ -1,0 +1,162 @@
+#!/bin/bash
+# kilo-nosigill — NATIVE windows-x64 build on a windows runner.
+#
+# Why not cross-compile: bun 1.4.4's cross --compile downloads the OFFICIAL
+# npm template as the base image and ignores Bun.build's executablePath for
+# non-host targets (the JS-API wiring lands in bun 1.5). The compiled exe
+# then carries the Nehalem floor. The standalone graph is located through
+# LINK-TIME metadata (the .bun PE section / ELF vaddr symbol baked into the
+# base at its build), so base swapping after the fact is impossible.
+# Same-host compile: target_executable() returns the RUNNING bun — ours.
+set -euo pipefail
+
+KILO_REF="${KILO_REF:-v7.11.3}"
+KILO_SHA256="${KILO_SHA256:-e588a2371a021143518dd57d221cb12592a78250b9a6f9fdc4b03613813e188e}"
+KILO_VERSION="${KILO_VERSION:-7.11.3-nosigill.1}"
+KILO_CHANNEL="${KILO_CHANNEL:-nosigill}"
+BUN_NOSIGILL_RELEASE="${BUN_NOSIGILL_RELEASE:-bun-v1.4.4-nosigill.2}"
+BUN_WINDOWS_SHA256="${BUN_WINDOWS_SHA256:?set by workflow}"
+BUN_LINUX_SHA256="${BUN_LINUX_SHA256:-n/a-on-windows}"
+
+REPO="${GITHUB_WORKSPACE:-$(cd "$(dirname "$0")/.." && pwd)}"
+WORK="${WORK:-$PWD/.nosigill-win}"
+mkdir -p "$WORK"
+log() { printf '\033[1;34m== %s ==\033[0m\n' "$*"; }
+die() { printf '\033[1;31mkilo-nosigill: %s\033[0m\n' "$*" >&2; exit 1; }
+df_h() { df -h . 2>/dev/null | tail -n 1 || true; }
+
+stage_source() {
+  log "fetch kilocode $KILO_REF (pinned tarball + sha256)"
+  local tgz="$WORK/kilocode-$KILO_REF.tar.gz"
+  curl -fsSL --retry 5 -o "$tgz" \
+    "https://github.com/Kilo-Org/kilocode/archive/refs/tags/$KILO_REF.tar.gz" \
+    || die "kilocode source download failed"
+  echo "$KILO_SHA256  $tgz" | sha256sum --check --quiet || die "kilocode source sha256 mismatch"
+  rm -rf "$WORK/src" && mkdir -p "$WORK/src"
+  tar -xzf "$tgz" -C "$WORK/src" --strip-components=1
+
+  log "apply the NoSIGILL patches"
+  cd "$WORK/src"
+  git init -q . 2>/dev/null || true
+  for p in "$REPO"/patches/*.patch; do
+    case "$p" in *opentui*) continue ;; esac
+    patch -p1 --forward < "$p" || patch -p1 < "$p" || die "patch $p failed to apply"
+  done
+
+  # bun.json: point the windows tarball at our npm-layout repack (staged in
+  # stage_bun below) and carry its real sha512 integrity.
+  log "rewrite script/kilocode/bun.json integrity placeholders"
+  python3 - "$WORK" <<'PYJSON'
+import sys
+work = sys.argv[1]
+import json
+p = work + "/src/script/kilocode/bun.json"
+d = json.load(open(p, encoding="utf-8"))
+item = d["artifacts"]["windows-x64"]
+assert item["name"] == "bun-windows-x64"
+item["tarball"] = "file:///" + work.replace("\\", "/") + "/bun-windows-x64-nosigill.tgz"
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=2))
+print("windows-x64 tarball ->", item["tarball"])
+PYJSON
+  df_h
+}
+
+stage_bun() {
+  log "fetch our SSE2 windows bun ($BUN_NOSIGILL_RELEASE)"
+  local zip="$WORK/bun-win.zip"
+  curl -fsSL --retry 5 -o "$zip" \
+    "https://github.com/NoSIGILL/bun-nosigill/releases/download/$BUN_NOSIGILL_RELEASE/bun-1.4.4-nosigill-windows-x64.zip" \
+    || die "our windows bun download failed"
+  echo "$BUN_WINDOWS_SHA256  $zip" | sha256sum --check --quiet || die "windows bun checksum mismatch"
+  mkdir -p "$WORK/bun-win"
+  python3 -c "import zipfile; zipfile.ZipFile('$zip'.replace(chr(92),chr(92))).extractall('$WORK/bun-win')" 2>/dev/null \
+    || python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$zip" "$WORK/bun-win"
+  BUN_EXE=$(find "$WORK/bun-win" -name bun.exe | head -1)
+  [ -f "$BUN_EXE" ] || die "bun.exe not found in our zip"
+  export PATH="$(dirname "$BUN_EXE"):$PATH"
+  "$BUN_EXE" --version | grep -qx "1.4.4" || die "unexpected bun version"
+  "$BUN_EXE" --revision | grep -q "38afee6c8" || die "unexpected bun revision"
+
+  log "repack bun.exe as an npm-layout tgz (KiloBun stage cache format)"
+  python3 - "$WORK" "$BUN_EXE" <<'PYREPACK'
+import hashlib, io, json, os, sys, tarfile
+work, bun_exe = sys.argv[1], sys.argv[2]
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+    ti = tarfile.TarInfo("package/package.json")
+    meta = json.dumps({"name": "bun-windows-x64", "version": "1.4.4"}).encode()
+    ti.size = len(meta); ti.mode = 0o644; ti.mtime = 0; ti.uid = ti.gid = 0
+    tf.addfile(ti, io.BytesIO(meta))
+    ti = tarfile.TarInfo("package/bin/bun.exe")
+    data = open(bun_exe, "rb").read()
+    ti.size = len(data); ti.mode = 0o755; ti.mtime = 0; ti.uid = ti.gid = 0
+    tf.addfile(ti, io.BytesIO(data))
+out = os.path.join(work, "bun-windows-x64-nosigill.tgz")
+open(out, "wb").write(buf.getvalue())
+digest = hashlib.sha512(buf.getvalue()).digest()
+b64 = __import__("base64").b64encode(digest).decode()
+open(os.path.join(work, "integrity.txt"), "w").write("sha512-" + b64)
+print("repacked:", out, len(buf.getvalue()), "bytes; sha512-", b64[:24] + "...")
+PYREPACK
+
+  log "rewrite bun.json integrity with our tarball digest"
+  python3 - "$WORK" <<'PYINT'
+import json, sys
+work = sys.argv[1]
+integrity = open(work + "/integrity.txt").read().strip()
+p = work + "/src/script/kilocode/bun.json"
+d = json.load(open(p, encoding="utf-8"))
+d["artifacts"]["windows-x64"]["integrity"] = integrity
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=2))
+print("integrity ->", integrity[:40] + "...")
+PYINT
+
+  log "pre-place the KiloBun stage cache (no download at build time)"
+  # stage() computes %TEMP%/kilo-bun-0/1.4.4/bun-windows-x64.tgz on windows
+  # (uid is undefined there, so the privacy check is isDirectory-only).
+  mkdir -p "$TEMP/kilo-bun-0/1.4.4"
+  cp "$WORK/bun-windows-x64-nosigill.tgz" "$TEMP/kilo-bun-0/1.4.4/bun-windows-x64.tgz"
+  ls -la "$TEMP/kilo-bun-0/1.4.4"
+  df_h
+}
+
+stage_natives() {
+  log "stage the SSE2 windows natives from the linux build artifact"
+  # $NATIVES_DIR points at the unpacked kilo-natives artifact (uploaded by
+  # the linux job): opentui.dll + rust_pty.dll, both built at the SSE2 floor.
+  [ -d "${NATIVES_DIR:-}" ] || die "NATIVES_DIR is not set"
+  ls -la "$NATIVES_DIR"
+}
+
+stage_build() {
+  local src="$WORK/src"
+  cd "$src/packages/opencode"
+  export KILO_VERSION="$KILO_VERSION"
+  export KILO_CHANNEL="$KILO_CHANNEL"
+  log "build the windows-x64 kilo CLI (native windows host; template: bun-nosigill 1.4.4 SSE2)"
+  ./script/build.ts --target=windows-x64 --skip-install \
+    > "$WORK/build-cli-windows.log" 2>&1 \
+    || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
+  tail -4 "$WORK/build-cli-windows.log"
+
+  local out="$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin"
+  [ -f "$out/kilo.exe" ] || die "kilo.exe not found after the build"
+
+  log "floor-transfer gate: exec sections must be byte-identical to the template"
+  python3 "$REPO/tools/cmp_exec_sections.py" "$BUN_EXE" "$out/kilo.exe" \
+    | tee "$WORK/cmp-windows.txt"
+
+  log "smoke: kilo.exe --version (native)"
+  "$out/kilo.exe" --version
+  "$out/kilo.exe" --version | grep -q "nosigill" || die "version banner lost"
+
+  local pkg="$WORK/out"
+  mkdir -p "$pkg"
+  (cd "$out" && zip -q -r "$pkg/kilo-$KILO_VERSION-windows-x64.zip" kilo.exe tree-sitter)
+  (cd "$pkg" && sha256sum "kilo-$KILO_VERSION-windows-x64.zip" > "kilo-$KILO_VERSION-windows-x64.zip.sha256")
+  cp "$WORK/cmp-windows.txt" "$pkg/" 2>/dev/null || true
+  cp "$WORK/build-cli-windows.log" "$pkg/" 2>/dev/null || true
+  ls -la "$pkg"
+}
+
+stage_build

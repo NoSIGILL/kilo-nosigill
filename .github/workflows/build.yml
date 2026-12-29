@@ -73,3 +73,46 @@ jobs:
           $models = & $exe.FullName --pure models anthropic | Select-Object -First 3
           $models | ForEach-Object { Write-Host $_ }
           if (-not ($models -match 'anthropic/')) { throw "models snapshot smoke failed" }
+
+  build-windows:
+    name: windows-x64 kilo CLI (native on windows runner, SSE2 template)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      KILO_REF: ${{ env.KILO_REF }}
+      KILO_VERSION: ${{ env.KILO_VERSION }}
+      KILO_CHANNEL: ${{ env.KILO_CHANNEL }}
+      BUN_NOSIGILL_RELEASE: bun-v1.4.4-nosigill.2
+      BUN_WINDOWS_SHA256: '98705f1b7c7da2618b5a2ff7c9a32308f1c8a15aeee1c0135545e0ae5b57374a'
+      KILO_SHA256: 'e588a2371a021143518dd57d221cb12592a78250b9a6f9fdc4b03613813e188e'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the linux build artifact (windows natives)
+        uses: actions/download-artifact@v4
+        with:
+          name: kilo-nosigill-build
+          path: artifact
+      - name: Run the native windows build
+        shell: bash
+        env:
+          NATIVES_DIR: ${{ github.workspace }}\natives
+        run: |
+          mkdir -p "$NATIVES_DIR"
+          python3 -m zipfile -e "$(find artifact -name 'kilo-nosigill-build.zip' | head -1)" unpack 2>/dev/null || true
+          OPENTUI=$(find unpack -name opentui.dll | head -1)
+          PTY=$(find unpack -name rust_pty.dll | head -1)
+          [ -n "$OPENTUI" ] && [ -n "$PTY" ] || { echo "natives missing from the artifact"; ls -R unpack | head -30; exit 1; }
+          cp "$OPENTUI" "$NATIVES_DIR/opentui.dll"
+          cp "$PTY" "$NATIVES_DIR/rust_pty.dll"
+          bash scripts/ci-build-windows-native.sh 2>&1 | tee build-win-native.log
+      - name: Upload the windows build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kilo-nosigill-windows
+          path: |
+            .nosigill-win/out/**
+            build-win-native.log
+          if-no-files-found: warn
+          retention-days: 14

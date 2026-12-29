@@ -446,6 +446,12 @@ stage_package() {
      sha256sum "$f" > "$f.sha256"
    done)
 
+  # the SSE2 windows natives for the native windows build job
+  mkdir -p "$out/natives"
+  cp "$WORK/opentui/packages/native/lib/x86_64-windows/opentui.dll" "$out/natives/" \
+    || die "opentui.dll missing from the opentui build"
+  cp "$WORK/bun-pty/rust-pty/target/x86_64-pc-windows-gnu/release/rust_pty.dll" "$out/natives/" \
+    || die "rust_pty.dll missing from the bun-pty build"
   cp "$WORK"/isa-*.txt "$WORK"/cmp-*.txt "$out/" 2>/dev/null || true
   cp "$WORK"/build-*.log "$out/" || true
   cp "$WORK"/bun-install.log "$out/" || true
