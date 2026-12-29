@@ -128,6 +128,13 @@ stage_natives() {
   ls -la "$NATIVES_DIR"
 }
 
+stage_workspace() {
+  local src="$WORK/src"
+  cd "$src"
+  log "bun install the workspace (with the SSE2 windows bun)"
+  bun install 2>&1 | tail -3 || die "bun install failed"
+}
+
 stage_build() {
   local src="$WORK/src"
   cd "$src/packages/opencode"
@@ -162,4 +169,5 @@ stage_build() {
 stage_source
 stage_bun
 stage_natives
+stage_workspace
 stage_build
