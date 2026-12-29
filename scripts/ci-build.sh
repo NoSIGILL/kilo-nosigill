@@ -322,12 +322,18 @@ stage_build() {
     > "$WORK/build-cli-windows.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
+  # kilo's build.ts wipes dist/ per invocation — park this target's output
+  # outside dist before the next build deletes it
+  mkdir -p "$WORK/out/keep/windows-dist"
+  cp -a "$src/packages/opencode/dist/." "$WORK/out/keep/windows-dist/"
 
   log "build the linux-x64 kilo CLI (template: bun-nosigill 1.4.4 SSE2)"
   ./script/build.ts --target=linux-x64 --skip-install \
     > "$WORK/build-cli-linux.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
   tail -4 "$WORK/build-cli-linux.log"
+  mkdir -p "$WORK/out/keep/linux-dist"
+  cp -a "$src/packages/opencode/dist/." "$WORK/out/keep/linux-dist/"
   ls -la dist/*/bin || true
   df_h
 }
@@ -337,8 +343,8 @@ stage_gate_and_smoke() {
   cd "$src/packages/opencode"
   local lin="$src/packages/opencode/dist/@kilocode/cli-linux-x64/bin/kilo"
   local win="$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe"
-  [ -f "$lin" ] || lin=$(find "$src/packages/opencode/dist" -name kilo -type f | head -1)
-  [ -f "$win" ] || win=$(find "$src/packages/opencode/dist" -name "kilo.exe" -type f | head -1)
+  [ -f "$lin" ] || lin=$(find "$src/packages/opencode/dist" "$WORK/out/keep" -name kilo -type f 2>/dev/null | head -1)
+  [ -f "$win" ] || win=$(find "$src/packages/opencode/dist" "$WORK/out/keep" -name "kilo.exe" -type f 2>/dev/null | head -1)
   [ -n "${lin:-}" ] && [ -f "$lin" ] || die "linux kilo binary not found"
   [ -n "${win:-}" ] && [ -f "$win" ] || die "windows kilo binary not found"
 
@@ -360,8 +366,8 @@ stage_package() {
   rm -rf "$out" && mkdir -p "$out"
   local lin="$src/packages/opencode/dist/@kilocode/cli-linux-x64/bin/kilo"
   local win="$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe"
-  [ -f "$lin" ] || lin=$(find "$src/packages/opencode/dist" -name kilo -type f | head -1)
-  [ -f "$win" ] || win=$(find "$src/packages/opencode/dist" -name "kilo.exe" -type f | head -1)
+  [ -f "$lin" ] || lin=$(find "$src/packages/opencode/dist" "$WORK/out/keep" -name kilo -type f 2>/dev/null | head -1)
+  [ -f "$win" ] || win=$(find "$src/packages/opencode/dist" "$WORK/out/keep" -name "kilo.exe" -type f 2>/dev/null | head -1)
 
   (cd "$(dirname "$lin")" && tar -czf "$out/kilo-$KILO_VERSION-linux-x64.tar.gz" kilo tree-sitter 2>/dev/null \
      || tar -czf "$out/kilo-$KILO_VERSION-linux-x64.tar.gz" kilo)
