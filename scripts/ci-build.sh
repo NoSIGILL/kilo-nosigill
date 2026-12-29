@@ -314,17 +314,20 @@ stage_build() {
   export KILO_CHANNEL="nosigill"
   export KILO_SKIP_BUNDLED_BWRAP="${KILO_SKIP_BUNDLED_BWRAP:-1}"
 
-  log "build the linux-x64 kilo CLI (template: bun-nosigill 1.4.4 SSE2)"
-  ./script/build.ts --target=linux-x64 --skip-install \
-    > "$WORK/build-cli-linux.log" 2>&1 \
-    || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
-  tail -4 "$WORK/build-cli-linux.log"
-
+  # windows FIRST: kilo's build.ts runs `rm -rf dist` at every invocation
+  # (upstream line ~290), so each target wipes the previous one's output.
+  # The linux binary is what stage_gate_and_smoke consumes — build it LAST.
   log "build the windows-x64 kilo CLI (cross; template: bun-nosigill 1.4.4 SSE2)"
   ./script/build.ts --target=windows-x64 --skip-install \
     > "$WORK/build-cli-windows.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
+
+  log "build the linux-x64 kilo CLI (template: bun-nosigill 1.4.4 SSE2)"
+  ./script/build.ts --target=linux-x64 --skip-install \
+    > "$WORK/build-cli-linux.log" 2>&1 \
+    || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
+  tail -4 "$WORK/build-cli-linux.log"
   ls -la dist/*/bin || true
   df_h
 }
