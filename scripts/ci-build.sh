@@ -323,73 +323,6 @@ stage_build() {
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
 
-  # bun 1.4.4's cross --compile picks its base template in this order
-  # (StandaloneModuleGraph::target_executable): Bun.build's executablePath
-  # (unreliable for non-host targets on 1.4.4) → a file named Display(
-  # CompileTarget) — "bun-windows-x64-v1.4.4" — IN THE BUILD CWD → the
-  # official npm @oven template. Plant OUR SSE2 windows bun under that name:
-  # the compile then uses it as the base image, no official download.
-  cp "$WORK/bun-windows/bun.exe" "$src/packages/opencode/bun-windows-x64-v1.4.4"
-
-  # The cross-compile base = the npm donor (exe .text == donor .text, byte
-  # for byte), and bun's injected offsets are ABSOLUTE file offsets — so the
-  # overlay must stay at the donor's exact length. Our unstripped template
-  # (130.9 MB) is LONGER than the donor (115.3 MB): strip the COFF symbols
-  # (non-exec sections; .text untouched) and zero-pad to the donor length.
-  local donor_exe="$WORK/npm-donor/bun.exe"
-  if [ ! -f "$donor_exe" ]; then
-    log "fetch the @oven/bun-windows-x64 npm tarball (the cross-compile base bun 1.4.4 actually uses)"
-    curl -fsSL --retry 3 -o "$WORK/npm-donor.tgz" \
-      "https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.4.4.tgz"
-    mkdir -p "$WORK/npm-donor"
-    python3 -c "import tarfile; tf=tarfile.open('$WORK/npm-donor.tgz'); m=[m for m in tf.getmembers() if m.name.endswith('bin/bun.exe')][0]; open('$WORK/npm-donor/bun.exe','wb').write(tf.extractfile(m).read())"
-    [ -f "$donor_exe" ] || die "npm donor bun.exe extraction failed"
-    log "npm donor size: $(stat -c%s "$donor_exe")"
-  fi
-  local stripped="$WORK/bun-windows/bun-stripped.exe"
-  cp "$WORK/bun-windows/bun.exe" "$stripped"
-  strip "$stripped" || { llvm-strip "$stripped" 2>/dev/null || die "no PE-capable strip found"; }
-  log "template sizes: unstripped $(stat -c%s "$WORK/bun-windows/bun.exe"), stripped $(stat -c%s "$stripped"), donor $(stat -c%s "$donor_exe")"
-  python3 - "$stripped" "$donor_exe" \
-    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
-import struct, sys
-ours_p, donor_p, exe_p = sys.argv[1:4]
-ours = open(ours_p, "rb").read()
-donor = open(donor_p, "rb").read()
-exe = open(exe_p, "rb").read()
-TRAILER = b"\n---- Bun! ----\n"
-
-def text_size(d):
-    e = struct.unpack_from("<I", d, 0x3C)[0]
-    nsec = struct.unpack_from("<H", d, e + 6)[0]
-    opt = struct.unpack_from("<H", d, e + 20)[0]
-    so = e + 24 + opt
-    for i in range(nsec):
-        o = so + i * 40
-        if d[o:o + 8].rstrip(b"\x00") == b".text":
-            return struct.unpack_from("<I", d, o + 8)[0]
-    return None
-
-# sanity: the compiled exe base = the npm donor (same .text, byte for byte)
-assert text_size(exe) == text_size(donor), \
-    f"compiled exe .text {text_size(exe)} != donor .text {text_size(donor)}"
-assert len(ours) <= len(donor), \
-    f"stripped template {len(ours)} still exceeds the donor base {len(donor)} - cannot keep the overlay offset"
-# transplant: keep the overlay at its exact absolute offset
-pad = len(donor) - len(ours)
-new = ours + b"\x00" * pad + exe[len(donor):]
-# the injected overlay ends with the trailer + zero tail; verify it survived
-tpos = new.rfind(TRAILER)
-assert tpos > len(ours), "trailer lost after transplant"
-assert new[tpos:tpos + len(TRAILER)] == TRAILER
-# our base's own exec sections must survive the strip+pad
-assert new.find(ours[:4096]) == 0
-open(exe_p, "wb").write(new)
-print(
-    f"transplanted: stripped base {len(ours)} + {pad} zero pad = {len(ours) + pad}; "
-    f"overlay {len(exe) - len(donor)} bytes at its original offset {len(donor)}"
-)
-PYTRANS
   # kilo's build.ts wipes dist/ per invocation — park this target's output
   # outside dist before the next build deletes it
   mkdir -p "$WORK/keep/windows-dist"
@@ -419,9 +352,6 @@ stage_gate_and_smoke() {
   log "floor-transfer gate: exec sections must be byte-identical to the gated template"
   python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-linux/bun" "$lin" \
     | tee "$WORK/cmp-linux.txt"
-  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-windows/bun-stripped.exe" "$win" \
-    | tee "$WORK/cmp-windows.txt"
-
   log "smoke: linux kilo --version (headless)"
   "$lin" --version
   "$lin" --version | grep -q "nosigill" || die "version banner lost"
@@ -439,8 +369,6 @@ stage_package() {
 
   (cd "$(dirname "$lin")" && tar -czf "$out/kilo-$KILO_VERSION-linux-x64.tar.gz" kilo tree-sitter 2>/dev/null \
      || tar -czf "$out/kilo-$KILO_VERSION-linux-x64.tar.gz" kilo)
-  (cd "$(dirname "$win")" && zip -q -r "$out/kilo-$KILO_VERSION-windows-x64.zip" "$(basename "$win")" tree-sitter 2>/dev/null \
-     || zip -q "$out/kilo-$KILO_VERSION-windows-x64.zip" "$(basename "$win")")
   (cd "$out" && for f in kilo-*; do
      [ "$f" = "${f%.sha256}" ] || continue
      sha256sum "$f" > "$f.sha256"
