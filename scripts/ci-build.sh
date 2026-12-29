@@ -329,36 +329,34 @@ stage_build() {
   # carries the Nehalem floor. The standalone payload is appended after the
   # base image and read relative to EOF, so transplant it onto OUR SSE2
   # windows template: keep every appended byte, swap the base.
-  local official_exe="$WORK/official-bun-windows-x64/bun.exe"
-  if [ ! -f "$official_exe" ]; then
-    log "fetch the official bun-v1.4.4 windows runtime (transplant donor size only)"
-    curl -fsSL --retry 3 -o "$WORK/official-win.zip" \
-      "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip"
-    python3 - "$WORK/official-win.zip" "$WORK/official-bun-windows-x64" <<'PYZIP'
-import glob, sys, zipfile
-zpath, dest = sys.argv[1], sys.argv[2]
-zipfile.ZipFile(zpath).extractall(dest)
-hits = glob.glob(dest + "/**/bun.exe", recursive=True)
-assert hits, "bun.exe not found inside the official zip"
-print("official donor:", hits[0])
-PYZIP
-    official_exe="$(find "$WORK/official-bun-windows-x64" -name bun.exe | head -1)"
-    [ -f "$official_exe" ] || die "official bun.exe extraction failed"
+  local donor_exe="$WORK/npm-donor/bun.exe"
+  if [ ! -f "$donor_exe" ]; then
+    log "fetch the @oven/bun-windows-x64 npm tarball (the cross-compile base bun 1.4.4 actually uses)"
+    curl -fsSL --retry 3 -o "$WORK/npm-donor.tgz" \
+      "https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.4.4.tgz"
+    python3 -c "import tarfile; tf=tarfile.open('$WORK/npm-donor.tgz'); m=[m for m in tf.getmembers() if m.name.endswith('bin/bun.exe')][0]; open('$WORK/npm-donor/bun.exe','wb').write(tf.extractfile(m).read())" \
+      || { mkdir -p "$WORK/npm-donor"; python3 -c "import tarfile; tf=tarfile.open('$WORK/npm-donor.tgz'); m=[m for m in tf.getmembers() if m.name.endswith('bin/bun.exe')][0]; open('$WORK/npm-donor/bun.exe','wb').write(tf.extractfile(m).read())"; }
+    [ -f "$donor_exe" ] || die "npm donor bun.exe extraction failed"
+    log "npm donor size: $(stat -c%s "$donor_exe")"
   fi
-  python3 - "$WORK/bun-windows/bun.exe" "$official_exe" \
+  python3 - "$WORK/bun-windows/bun.exe" "$donor_exe" \
     "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
 import sys
-ours_p, official_p, exe_p = sys.argv[1:4]
+ours_p, donor_p, exe_p = sys.argv[1:4]
 ours = open(ours_p, "rb").read()
-official = open(official_p, "rb").read()
+donor = open(donor_p, "rb").read()
 exe = open(exe_p, "rb").read()
-assert exe[:2] == b"MZ" and official[:2] == b"MZ" and ours[:2] == b"MZ"
-assert exe[:len(official)] == official, "compiled exe is not the official-template build — aborting the transplant"
-payload = exe[len(official):]
-new = ours + payload
-assert new[-24:] == exe[-24:], "trailer mismatch after transplant"
+assert exe[:2] == b"MZ" and donor[:2] == b"MZ" and ours[:2] == b"MZ"
+assert exe[:len(donor)] == donor, "compiled exe is not the npm-template build — aborting the transplant"
+# keep the payload at its exact absolute offset: our base is zero-padded to
+# the donor's length (the overlay is position-independent for both absolute
+# and EOF-relative offset interpretations)
+pad = len(donor) - len(ours)
+assert pad >= 0, "our template is larger than the donor base"
+new = ours + b"\x00" * pad + exe[len(donor):]
+assert new[:len(ours)] == ours and new[len(donor):len(donor) + 16] == exe[len(donor):len(donor) + 16]
 open(exe_p, "wb").write(new)
-print(f"transplanted: official base {len(official)} -> ours {len(ours)}; appended payload {len(payload)} bytes preserved")
+print(f"transplanted: donor base {len(donor)} -> ours {len(ours)} + {pad} zero pad; payload {len(exe) - len(donor)} bytes preserved")
 PYTRANS
   # kilo's build.ts wipes dist/ per invocation — park this target's output
   # outside dist before the next build deletes it
