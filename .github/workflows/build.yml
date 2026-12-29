@@ -52,13 +52,13 @@ jobs:
 
   verify-windows:
     name: verify-windows (native smoke on windows runner)
-    needs: build
+    needs: [build, build-windows]
     runs-on: windows-latest
     steps:
-      - name: Download build artifact
+      - name: Download the windows build artifact
         uses: actions/download-artifact@v4
         with:
-          name: kilo-nosigill-build
+          name: kilo-nosigill-windows
           path: artifact
       - name: Smoke (kilo.exe --version + --pure models)
         shell: pwsh
