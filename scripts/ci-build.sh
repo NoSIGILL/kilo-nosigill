@@ -331,14 +331,10 @@ stage_build() {
   # the compile then uses it as the base image, no official download.
   cp "$WORK/bun-windows/bun.exe" "$src/packages/opencode/bun-windows-x64-v1.4.4"
 
-  # Empirical check (run 14): the compile base is the npm @oven template
-  # (exists_at picked our planted file only for the builtins read, the base
-  # image still came out as the official build — its .text is byte-identical
-  # to the npm donor's). bun 1.4.4's windows inject mutates donor headers, so
-  # byte-prefix transplanting fails; the 222 MB module graph is an OVERLAY
-  # appended after the donor base's bytes and located relative to EOF —
-  # swap the base verbatim: our template, zero-padded to the donor length,
-  # keeps the overlay at its exact absolute offset.
+  # DIAGNOSTIC (run 17): park the compiled exe AS-IS and print the base
+  # analysis — the transplant formula needs the actual graph start, which no
+  # previous run preserved. The windows cmp gate below is expected to FAIL
+  # on this run (the compiled exe carries the official Nehalem template).
   local donor_exe="$WORK/npm-donor/bun.exe"
   if [ ! -f "$donor_exe" ]; then
     log "fetch the @oven/bun-windows-x64 npm tarball (the cross-compile base bun 1.4.4 actually uses)"
@@ -350,13 +346,13 @@ stage_build() {
     log "npm donor size: $(stat -c%s "$donor_exe")"
   fi
   python3 - "$WORK/bun-windows/bun.exe" "$donor_exe" \
-    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
+    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYDIAG'
 import struct, sys
 ours_p, donor_p, exe_p = sys.argv[1:4]
 ours = open(ours_p, "rb").read()
 donor = open(donor_p, "rb").read()
 exe = open(exe_p, "rb").read()
-assert exe[:2] == b"MZ" and donor[:2] == b"MZ" and ours[:2] == b"MZ"
+TRAILER = b"\n---- Bun! ----\n"
 
 def text_size(d):
     e = struct.unpack_from("<I", d, 0x3C)[0]
@@ -369,23 +365,22 @@ def text_size(d):
             return struct.unpack_from("<I", d, o + 8)[0]
     return None
 
-# sanity: the compiled exe's .text must equal the npm donor's .text — the
-# donor IS the template bun used as the base (bun's inject touches only the
-# PE headers and appends the module graph at EOF)
-assert text_size(exe) == text_size(donor), \
-    f"compiled exe .text {text_size(exe)} != donor .text {text_size(donor)} - unexpected template"
-# Empirically verified (kilo linux exe): the standalone graph is located
-# relative to EOF — the runtime scans back for the trailer and the in-graph
-# offsets are graph-relative — so the appended graph transplants verbatim
-# onto ANY bun 1.4.4 base of the same version, including OUR SSE2 template.
-new = ours + exe[len(donor):]
-assert new[-64:] == exe[-64:], "trailer mismatch after transplant"
-open(exe_p, "wb").write(new)
-print(
-    f"transplanted: donor base {len(donor)} -> ours {len(ours)}; "
-    f"graph {len(exe) - len(donor)} bytes preserved"
-)
-PYTRANS
+print("DIAG our len:", len(ours), "donor len:", len(donor), "exe len:", len(exe))
+print("DIAG .text ours:", text_size(ours), "donor:", text_size(donor), "exe:", text_size(exe))
+print("DIAG exe starts with donor:", exe[:len(donor)] == donor)
+print("DIAG exe starts with ours:", exe[:len(ours)] == ours)
+lcp = 0
+for a, b in zip(donor, exe):
+    if a != b: break
+    lcp += 1
+print("DIAG donor-exe LCP:", lcp)
+tpos_exe = exe.rfind(TRAILER)
+print("DIAG exe trailer pos:", tpos_exe, "tail after:", len(exe) - tpos_exe - len(TRAILER))
+u = int.from_bytes(exe[-8:], "little")
+print("DIAG exe u64 at eof:", u)
+print("DIAG exe[-64:]:", exe[-64:].hex())
+print("DIAG exe tail 512..EOF nonzero head:", next((len(exe) - 512 - k for k, c in enumerate(exe[-512:]) if c != 0), None))
+PYDIAG
   # kilo's build.ts wipes dist/ per invocation — park this target's output
   # outside dist before the next build deletes it
   mkdir -p "$WORK/keep/windows-dist"
