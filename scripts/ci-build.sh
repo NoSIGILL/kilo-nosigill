@@ -251,6 +251,9 @@ stage_workspace() {
   revdir=$(dirname "$(find /tmp -maxdepth 4 -type d -name "kilo-bun-$uid" 2>/dev/null | head -1)")
   local cache="/tmp/kilo-bun-$uid/1.4.4"
   mkdir -p "$cache"
+  # kilo's script/kilocode/bun.ts stage() refuses a cache dir that is not
+  # private to the owner (mode & 0o077 must be 0) — mkdir's default 755 dies
+  chmod 700 "/tmp/kilo-bun-$uid" "$cache"
   cp "$WORK/bun-linux-x64-nosigill.tgz" "$cache/bun-linux-x64.tgz"
   cp "$WORK/bun-windows-x64-nosigill.tgz" "$cache/bun-windows-x64.tgz"
   ls -la "$cache"
