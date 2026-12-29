@@ -159,7 +159,19 @@ stage_build() {
 
   local pkg="$WORK/out"
   mkdir -p "$pkg"
-  (cd "$out" && zip -q -r "$pkg/kilo-$KILO_VERSION-windows-x64.zip" kilo.exe tree-sitter)
+  # zip is absent on the runner's Git Bash — bun's own zipfile via python
+  python3 -c "import shutil; shutil.make_archive('$pkg/kilo-$KILO_VERSION-windows-x64', 'zip', '.', '.')"
+  # make_archive packs the CWD tree; redo explicitly for the bin contents
+  python3 - "$out/kilo-$KILO_VERSION-windows-x64.zip" "$out" <<'PY'
+import os, sys, zipfile
+zip_path, out_dir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk(out_dir):
+        for f in files:
+            full = os.path.join(root, f)
+            z.write(full, os.path.relpath(full, out_dir))
+print("zipped", len(zipfile.ZipFile(zip_path).namelist()), "files")
+PY
   (cd "$pkg" && sha256sum "kilo-$KILO_VERSION-windows-x64.zip" > "kilo-$KILO_VERSION-windows-x64.zip.sha256")
   cp "$WORK/cmp-windows.txt" "$pkg/" 2>/dev/null || true
   cp "$WORK/build-cli-windows.log" "$pkg/" 2>/dev/null || true
