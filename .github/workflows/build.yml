@@ -28,8 +28,11 @@ jobs:
       - name: Run the NoSIGILL build
         env:
           BUN_NOSIGILL_RELEASE: ${{ vars.BUN_NOSIGILL_RELEASE || 'bun-v1.4.4-nosigill.1' }}
-          BUN_LINUX_SHA256: ${{ vars.BUN_144_LINUX_SHA256 }}
-          BUN_WINDOWS_SHA256: ${{ vars.BUN_144_WINDOWS_SHA256 }}
+          # sha256 of the bun-v1.4.4-nosigill.1 release assets; repo variables
+          # (vars.BUN_144_*) override when set, the literals are the published
+          # defaults (the Actions variables endpoint 404s for this token)
+          BUN_LINUX_SHA256: ${{ vars.BUN_144_LINUX_SHA256 || '5cf6d2715df5b5fba3ce5a97e62f292482942553ffb126df9312a4ae1f3c98af' }}
+          BUN_WINDOWS_SHA256: ${{ vars.BUN_144_WINDOWS_SHA256 || '2f03d2316275071219552f1a1a9f553819a13cbf16e7314e4a6f1e88b84bf06b' }}
         run: bash scripts/ci-build.sh 2>&1 | tee build.log
 
       - name: Upload build artifacts
