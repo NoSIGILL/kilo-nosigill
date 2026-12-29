@@ -322,6 +322,35 @@ stage_build() {
     > "$WORK/build-cli-windows.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
+
+  # bun 1.4.4's cross --compile downloads the OFFICIAL windows template and
+  # ignores Bun.build's executablePath for non-host targets (the JS-API
+  # wiring lands in 1.5 — that is how opencode-nosigill does it). The result
+  # carries the Nehalem floor. The standalone payload is appended after the
+  # base image and read relative to EOF, so transplant it onto OUR SSE2
+  # windows template: keep every appended byte, swap the base.
+  local official_exe="$WORK/official-bun-windows-x64/bun.exe"
+  if [ ! -f "$official_exe" ]; then
+    log "fetch the official bun-v1.4.4 windows runtime (transplant donor size only)"
+    curl -fsSL --retry 3 -o "$WORK/official-win.zip" \
+      "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip"
+    python3 -c "import zipfile; zipfile.ZipFile('$WORK/official-win.zip').extractall('$WORK/official-bun-windows-x64')"
+  fi
+  python3 - "$WORK/bun-windows/bun.exe" "$official_exe" \
+    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
+import sys
+ours_p, official_p, exe_p = sys.argv[1:4]
+ours = open(ours_p, "rb").read()
+official = open(official_p, "rb").read()
+exe = open(exe_p, "rb").read()
+assert exe[:2] == b"MZ" and official[:2] == b"MZ" and ours[:2] == b"MZ"
+assert exe[:len(official)] == official, "compiled exe is not the official-template build — aborting the transplant"
+payload = exe[len(official):]
+new = ours + payload
+assert new[-24:] == exe[-24:], "trailer mismatch after transplant"
+open(exe_p, "wb").write(new)
+print(f"transplanted: official base {len(official)} -> ours {len(ours)}; appended payload {len(payload)} bytes preserved")
+PYTRANS
   # kilo's build.ts wipes dist/ per invocation — park this target's output
   # outside dist before the next build deletes it
   mkdir -p "$WORK/out/keep/windows-dist"
