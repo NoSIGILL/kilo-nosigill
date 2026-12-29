@@ -31,8 +31,8 @@ jobs:
           # sha256 of the bun-v1.4.4-nosigill.1 release assets; repo variables
           # (vars.BUN_144_*) override when set, the literals are the published
           # defaults (the Actions variables endpoint 404s for this token)
-          BUN_LINUX_SHA256: ${{ vars.BUN_144_LINUX_SHA256 || '5cf6d2715df5b5fba3ce5a97e62f292482942553ffb126df9312a4ae1f3c98af' }}
-          BUN_WINDOWS_SHA256: ${{ vars.BUN_144_WINDOWS_SHA256 || '2f03d2316275071219552f1a1a9f553819a13cbf16e7314e4a6f1e88b84bf06b' }}
+          BUN_LINUX_SHA256: ${{ vars.BUN_144_LINUX_SHA256 || '694bed38c6448afbce2f17d74ffb12803b3e6dc343ec17e5727365f4dfc7a480' }}
+          BUN_WINDOWS_SHA256: ${{ vars.BUN_144_WINDOWS_SHA256 || '884ee1692f189ee3aa654287bfc4d8ac891d414c4f02b9075ff6620ac01851cf' }}
         run: bash scripts/ci-build.sh 2>&1 | tee build.log
 
       - name: Upload build artifacts
