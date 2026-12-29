@@ -160,8 +160,6 @@ stage_build() {
   local pkg="$WORK/out"
   mkdir -p "$pkg"
   # zip is absent on the runner's Git Bash — bun's own zipfile via python
-  python3 -c "import shutil; shutil.make_archive('$pkg/kilo-$KILO_VERSION-windows-x64', 'zip', '.', '.')"
-  # make_archive packs the CWD tree; redo explicitly for the bin contents
   python3 - "$out/kilo-$KILO_VERSION-windows-x64.zip" "$out" <<'PY'
 import os, sys, zipfile
 zip_path, out_dir = sys.argv[1], sys.argv[2]
