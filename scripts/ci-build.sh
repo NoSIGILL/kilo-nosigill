@@ -331,10 +331,11 @@ stage_build() {
   # the compile then uses it as the base image, no official download.
   cp "$WORK/bun-windows/bun.exe" "$src/packages/opencode/bun-windows-x64-v1.4.4"
 
-  # DIAGNOSTIC (run 17): park the compiled exe AS-IS and print the base
-  # analysis — the transplant formula needs the actual graph start, which no
-  # previous run preserved. The windows cmp gate below is expected to FAIL
-  # on this run (the compiled exe carries the official Nehalem template).
+  # The cross-compile base = the npm donor (exe .text == donor .text, byte
+  # for byte), and bun's injected offsets are ABSOLUTE file offsets — so the
+  # overlay must stay at the donor's exact length. Our unstripped template
+  # (130.9 MB) is LONGER than the donor (115.3 MB): strip the COFF symbols
+  # (non-exec sections; .text untouched) and zero-pad to the donor length.
   local donor_exe="$WORK/npm-donor/bun.exe"
   if [ ! -f "$donor_exe" ]; then
     log "fetch the @oven/bun-windows-x64 npm tarball (the cross-compile base bun 1.4.4 actually uses)"
@@ -345,8 +346,12 @@ stage_build() {
     [ -f "$donor_exe" ] || die "npm donor bun.exe extraction failed"
     log "npm donor size: $(stat -c%s "$donor_exe")"
   fi
-  python3 - "$WORK/bun-windows/bun.exe" "$donor_exe" \
-    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYDIAG'
+  local stripped="$WORK/bun-windows/bun-stripped.exe"
+  cp "$WORK/bun-windows/bun.exe" "$stripped"
+  strip "$stripped" || { llvm-strip "$stripped" 2>/dev/null || die "no PE-capable strip found"; }
+  log "template sizes: unstripped $(stat -c%s "$WORK/bun-windows/bun.exe"), stripped $(stat -c%s "$stripped"), donor $(stat -c%s "$donor_exe")"
+  python3 - "$stripped" "$donor_exe" \
+    "$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin/kilo.exe" <<'PYTRANS'
 import struct, sys
 ours_p, donor_p, exe_p = sys.argv[1:4]
 ours = open(ours_p, "rb").read()
@@ -365,22 +370,26 @@ def text_size(d):
             return struct.unpack_from("<I", d, o + 8)[0]
     return None
 
-print("DIAG our len:", len(ours), "donor len:", len(donor), "exe len:", len(exe))
-print("DIAG .text ours:", text_size(ours), "donor:", text_size(donor), "exe:", text_size(exe))
-print("DIAG exe starts with donor:", exe[:len(donor)] == donor)
-print("DIAG exe starts with ours:", exe[:len(ours)] == ours)
-lcp = 0
-for a, b in zip(donor, exe):
-    if a != b: break
-    lcp += 1
-print("DIAG donor-exe LCP:", lcp)
-tpos_exe = exe.rfind(TRAILER)
-print("DIAG exe trailer pos:", tpos_exe, "tail after:", len(exe) - tpos_exe - len(TRAILER))
-u = int.from_bytes(exe[-8:], "little")
-print("DIAG exe u64 at eof:", u)
-print("DIAG exe[-64:]:", exe[-64:].hex())
-print("DIAG exe tail 512..EOF nonzero head:", next((len(exe) - 512 - k for k, c in enumerate(exe[-512:]) if c != 0), None))
-PYDIAG
+# sanity: the compiled exe base = the npm donor (same .text, byte for byte)
+assert text_size(exe) == text_size(donor), \
+    f"compiled exe .text {text_size(exe)} != donor .text {text_size(donor)}"
+assert len(ours) <= len(donor), \
+    f"stripped template {len(ours)} still exceeds the donor base {len(donor)} - cannot keep the overlay offset"
+# transplant: keep the overlay at its exact absolute offset
+pad = len(donor) - len(ours)
+new = ours + b"\x00" * pad + exe[len(donor):]
+# the injected overlay ends with the trailer + zero tail; verify it survived
+tpos = new.rfind(TRAILER)
+assert tpos > len(ours), "trailer lost after transplant"
+assert new[tpos:tpos + len(TRAILER)] == TRAILER
+# our base's own exec sections must survive the strip+pad
+assert new.find(ours[:4096]) == 0
+open(exe_p, "wb").write(new)
+print(
+    f"transplanted: stripped base {len(ours)} + {pad} zero pad = {len(ours) + pad}; "
+    f"overlay {len(exe) - len(donor)} bytes at its original offset {len(donor)}"
+)
+PYTRANS
   # kilo's build.ts wipes dist/ per invocation — park this target's output
   # outside dist before the next build deletes it
   mkdir -p "$WORK/keep/windows-dist"
