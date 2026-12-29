@@ -269,16 +269,19 @@ stage_workspace() {
   (cd "$src/packages/opencode" && \
      bun install --os="*" --cpu="*" @opentui/core@0.5.11 > "$WORK/otui-install.log" 2>&1) \
     || { tail -40 "$WORK/otui-install.log" >&2; die "opentui platform install failed"; }
-  local odir
-  for odir in "$src/node_modules/@opentui/core-linux-x64" "$src/node_modules/@opentui/core-linux-x64-gnu" "$src/node_modules/@opentui/core-win32-x64"; do
-    [ -d "$odir" ] || continue
-    if [ "$(basename "$odir")" = "core-win32-x64" ]; then
-      cp "$opentui_win" "$odir/opentui.dll"
-    else
-      cp "$opentui_linux" "$odir/libopentui.so"
-    fi
-  done
-  ls -la "$src/node_modules/@opentui/" | head
+  # bun 1.4.4 installs with the isolated linker — the platform packages land
+  # in the store / package-local node_modules, NOT the hoisted root. Locate
+  # every @opentui platform dir in the tree and overwrite its native lib.
+  local found=0 odir
+  while IFS= read -r odir; do
+    case "$(basename "$odir")" in
+      core-win32-x64) cp "$opentui_win" "$odir/opentui.dll" ;;
+      *linux*)        cp "$opentui_linux" "$odir/libopentui.so" ;;
+    esac
+    found=1
+  done < <(find "$src" -type d \( -name "core-linux-x64*" -o -name "core-win32-x64" \) -path "*@opentui*" 2>/dev/null)
+  [ "$found" = 1 ] || die "no @opentui platform dirs found after install (see $WORK/otui-install.log)"
+  find "$src" -type d -path "*@opentui/core-*" | head -5
   df_h
 }
 
