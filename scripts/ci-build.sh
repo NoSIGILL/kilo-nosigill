@@ -86,7 +86,10 @@ stage_bun() {
   tar -xzf "$WORK/bun-linux.tar.gz" -C "$WORK/bun-linux"
   python3 -c "import zipfile; zipfile.ZipFile('$WORK/bun-windows.zip').extractall('$WORK/bun-windows')"
   "$WORK/bun-linux/bun" --version | grep -qx "1.4.4" || die "unexpected bun version"
-  "$WORK/bun-linux/bun" --revision | grep -qx "$KILO_BUN_REVISION" \
+  # bun --revision prints "1.4.4+<9-char sha>" — compare the 9-char prefix
+  # of the required upstream pin (a full 40-char sha never appears in the
+  # output, so -qx against $KILO_BUN_REVISION can never match).
+  "$WORK/bun-linux/bun" --revision | grep -q "${KILO_BUN_REVISION:0:9}" \
     || die "bun-nosigill revision mismatch (expected $KILO_BUN_REVISION)"
 
   # Repack each runtime as an npm-style tarball identical in layout to the
