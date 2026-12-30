@@ -154,11 +154,29 @@ stage_build() {
     | tee "$WORK/cmp-windows.txt"
 
   log "smoke: kilo.exe --version (native)"
-  # file redirection: bun 1.4.4 on windows hangs writing its version to a
-  # closed pipe (grep -q) AND to the runner console in this job; a plain
-  # file redirect is the robust path
-  "$out/kilo.exe" --version > "$WORK/version.txt" 2>&1 || die "kilo.exe --version failed"
+  # kilo phones home at startup (models fetch, project config) and hangs on
+  # the runner's restricted network — mirror build.ts's smokeEnv(): isolated
+  # XDG dirs + KILO_DISABLE_MODELS_FETCH + a stub config/key. The file
+  # redirect avoids the console/pipe hangs bun 1.4.4 has on windows runners.
+  local smoke_root="$WORK/smoke-root"
+  rm -rf "$smoke_root" && mkdir -p "$smoke_root/data" "$smoke_root/cache" "$smoke_root/config" "$smoke_root/state"
+  "$out/kilo.exe" --version \
+    > "$WORK/version.txt" 2>&1 \
+    || die "kilo.exe --version failed"
+  XDG_DATA_HOME="$smoke_root/data" \
+  XDG_CACHE_HOME="$smoke_root/cache" \
+  XDG_CONFIG_HOME="$smoke_root/config" \
+  XDG_STATE_HOME="$smoke_root/state" \
+  KILO_DISABLE_MODELS_FETCH=1 \
+  KILO_DISABLE_PROJECT_CONFIG=1 \
+  KILO_CONFIG_CONTENT='{"enabled_providers":["anthropic"]}' \
+  ANTHROPIC_API_KEY=dummy \
+  "$out/kilo.exe" --pure models anthropic \
+    > "$WORK/models.txt" 2>&1 \
+    || die "kilo.exe models smoke failed"
+  grep -q "anthropic/" "$WORK/models.txt" || { cat "$WORK/models.txt"; die "models snapshot smoke failed"; }
   cat "$WORK/version.txt"
+  head -3 "$WORK/models.txt"
   grep -q "nosigill" "$WORK/version.txt" || die "version banner lost"
 
   local pkg="$WORK/out"
