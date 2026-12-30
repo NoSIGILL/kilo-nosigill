@@ -186,19 +186,22 @@ stage_build() {
   head -3 "$WORK/models.txt"
   grep -q "nosigill" "$WORK/version.txt" || die "version banner lost"
 
+  local bindir="$src/packages/opencode/dist/@kilocode/cli-windows-x64/bin"
   local pkg="$WORK/out"
   mkdir -p "$pkg"
-  # zip is absent on the runner's Git Bash — bun's own zipfile via python
-  python3 - "$out/kilo-$KILO_VERSION-windows-x64.zip" "$out" <<'PY'
+  # zip the BIN TREE (kilo.exe + tree-sitter + console); the zip lands in
+  # $pkg, OUTSIDE the walked tree - zipping a tree that contains the zip
+  # file hangs in an infinite self-append loop (the packaging timeout)
+  python3 - "$pkg/kilo-$KILO_VERSION-windows-x64.zip" "$bindir" <<'PYZIP'
 import os, sys, zipfile
-zip_path, out_dir = sys.argv[1], sys.argv[2]
+zip_path, src_dir = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-    for root, dirs, files in os.walk(out_dir):
+    for root, dirs, files in os.walk(src_dir):
         for f in files:
             full = os.path.join(root, f)
-            z.write(full, os.path.relpath(full, out_dir))
+            z.write(full, os.path.relpath(full, src_dir))
 print("zipped", len(zipfile.ZipFile(zip_path).namelist()), "files")
-PY
+PYZIP
   (cd "$pkg" && sha256sum "kilo-$KILO_VERSION-windows-x64.zip" > "kilo-$KILO_VERSION-windows-x64.zip.sha256")
   cp "$WORK/cmp-windows.txt" "$pkg/" 2>/dev/null || true
   cp "$WORK/build-cli-windows.log" "$pkg/" 2>/dev/null || true
