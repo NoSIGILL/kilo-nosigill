@@ -172,9 +172,13 @@ stage_build() {
   export KILO_DISABLE_PROJECT_CONFIG=1
   export KILO_CONFIG_CONTENT='{"enabled_providers":["anthropic"]}'
   export ANTHROPIC_API_KEY=dummy
-  "$out/kilo.exe" --version > "$WORK/version.txt" 2>&1 || die "kilo.exe --version failed"
+  # </dev/null: kilo --version probes stdin on startup (Git Bash attaches the
+  # runner console) and blocks forever waiting for input — every native smoke
+  # hung 60 min on exactly this; build.ts's own smoke passes because Bun's
+  # $ shell runs the child with a non-interactive stdin
+  "$out/kilo.exe" --version </dev/null > "$WORK/version.txt" 2>&1 || die "kilo.exe --version failed"
   cat "$WORK/version.txt"
-  "$out/kilo.exe" --pure models anthropic > "$WORK/models.txt" 2>&1 || die "kilo.exe models smoke failed"
+  "$out/kilo.exe" --pure models anthropic </dev/null > "$WORK/models.txt" 2>&1 || die "kilo.exe models smoke failed"
   grep -q "anthropic/" "$WORK/models.txt" || { cat "$WORK/models.txt"; die "models snapshot smoke failed"; }
   head -3 "$WORK/models.txt"
   grep -q "nosigill" "$WORK/version.txt" || die "version banner lost"
