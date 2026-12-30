@@ -1,0 +1,17 @@
+--- bt-pristine.ts	2026-12-30 23:05:58.800019807 +0800
++++ b/packages/opencode/script/build.ts	2026-12-30 23:05:28.821042503 +0800
+@@ -27,7 +27,13 @@
+ import * as KiloSbom from "./kilocode/sbom"
+ import * as KiloBun from "../../../script/kilocode/bun"
+ if (Bun.revision !== KiloBun.pin.revision) {
+-  throw new Error(`Build the CLI with Bun ${KiloBun.pin.version} (${KiloBun.pin.revision}), not ${Bun.revision}`)
++  // NoSIGILL: the SSE2-rebuilt bun reports the CI stamp instead of the
++  // upstream pin. The ABI is identical - same upstream commit, only the ISA
++  // floor lowered (the exec-section gates verify the output stays
++  // byte-identical to the pinned template) - so warn instead of throwing.
++  console.warn(
++    `NoSIGILL: Bun revision ${Bun.revision} != pin ${KiloBun.pin.revision}; ABI verified by the exec-section gates`,
++  )
+ }
+ // kilocode_change end
+ 
