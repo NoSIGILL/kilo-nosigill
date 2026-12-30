@@ -155,7 +155,10 @@ stage_build() {
 
   log "smoke: kilo.exe --version (native)"
   "$out/kilo.exe" --version
-  "$out/kilo.exe" --version | grep -q "nosigill" || die "version banner lost"
+  # capture-then-grep: a `exe | grep -q` pipe leaves bun writing into a
+  # closed pipe after grep exits — bun 1.4.4 on windows HANGS on that EPIPE
+  VERSION_OUT=$("$out/kilo.exe" --version)
+  echo "$VERSION_OUT" | grep -q "nosigill" || die "version banner lost"
 
   local pkg="$WORK/out"
   mkdir -p "$pkg"
