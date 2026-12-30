@@ -154,11 +154,12 @@ stage_build() {
     | tee "$WORK/cmp-windows.txt"
 
   log "smoke: kilo.exe --version (native)"
-  "$out/kilo.exe" --version
-  # capture-then-grep: a `exe | grep -q` pipe leaves bun writing into a
-  # closed pipe after grep exits — bun 1.4.4 on windows HANGS on that EPIPE
-  VERSION_OUT=$("$out/kilo.exe" --version)
-  echo "$VERSION_OUT" | grep -q "nosigill" || die "version banner lost"
+  # file redirection: bun 1.4.4 on windows hangs writing its version to a
+  # closed pipe (grep -q) AND to the runner console in this job; a plain
+  # file redirect is the robust path
+  "$out/kilo.exe" --version > "$WORK/version.txt" 2>&1 || die "kilo.exe --version failed"
+  cat "$WORK/version.txt"
+  grep -q "nosigill" "$WORK/version.txt" || die "version banner lost"
 
   local pkg="$WORK/out"
   mkdir -p "$pkg"
