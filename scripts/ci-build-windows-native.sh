@@ -62,20 +62,23 @@ PYJSON
 }
 
 stage_bun() {
-  log "fetch our SSE2 windows bun ($BUN_NOSIGILL_RELEASE)"
-  local zip="$WORK/bun-win.zip"
-  curl -fsSL --retry 5 -o "$zip" \
-    "https://github.com/NoSIGILL/bun-nosigill/releases/download/$BUN_NOSIGILL_RELEASE/bun-1.4.4-nosigill-windows-x64.zip" \
-    || die "our windows bun download failed"
-  echo "$BUN_WINDOWS_SHA256  $zip" | sha256sum --check --quiet || die "windows bun checksum mismatch"
+  # The template is PINNED to the exact bun.exe that passed the native kilo
+  # smoke (the bun-nosigill.1-era binary; sha 26315579 over the tgz). The
+  # later bun-nosigill rebuilds hang this exact smoke on the runner for
+  # reasons not yet isolated — pin until diagnosed.
+  log "fetch the pinned SSE2 windows bun template (bun-v1.4.4-nosigill.1 assets)"
+  local tgz="$WORK/bun-windows-x64-template.tgz"
+  curl -fsSL --retry 5 -o "$tgz" \
+    "https://github.com/NoSIGILL/bun-nosigill/releases/download/bun-v1.4.4-nosigill.1/bun-windows-x64-template.tgz" \
+    || die "template download failed"
+  echo "26315579d9d8fb517f8fe0e148372f2a555d0f8f59864762bc0d993181d2fb05  $tgz" | sha256sum --check --quiet \
+    || die "template checksum mismatch"
   mkdir -p "$WORK/bun-win"
-  python3 -c "import zipfile; zipfile.ZipFile('$zip'.replace(chr(92),chr(92))).extractall('$WORK/bun-win')" 2>/dev/null \
-    || python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$zip" "$WORK/bun-win"
-  BUN_EXE=$(find "$WORK/bun-win" -name bun.exe | head -1)
-  [ -f "$BUN_EXE" ] || die "bun.exe not found in our zip"
+  tar -xzf "$tgz" -C "$WORK/bun-win"
+  BUN_EXE="$WORK/bun-win/bun.exe"
+  [ -f "$BUN_EXE" ] || die "bun.exe not found in the template"
   export PATH="$(dirname "$BUN_EXE"):$PATH"
   "$BUN_EXE" --version | grep -qx "1.4.4" || die "unexpected bun version"
-  "$BUN_EXE" --revision | grep -q "38afee6c8" || die "unexpected bun revision"
 
   log "repack bun.exe as an npm-layout tgz (KiloBun stage cache format)"
   python3 - "$WORK" "$BUN_EXE" <<'PYREPACK'
